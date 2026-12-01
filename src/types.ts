@@ -30,8 +30,10 @@ export interface Job {
   progress: number;
   timeRemaining?: string;
   eta?: string;
+  etaSec?: number;
   fps?: number;
   error?: string;
+  note?: string;
   selectedAudio: number[];
   selectedSubtitles: number[];
   logs?: string[];

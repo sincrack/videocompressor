@@ -167,6 +167,7 @@ struct ProgressPayload {
     time_str: String,
     fps: f64,
     eta_str: String,
+    eta_secs: f64,
 }
 
 /// Si el destino ya existe, busca «stem (2).ext», «stem (3).ext»…
@@ -450,8 +451,13 @@ pub async fn start_encoding(
                             let dur = *dur2.lock().unwrap();
                             let percent = ((secs / dur) * 100.0).clamp(0.0, 100.0).round() as u32;
                             let time_str: String = line[pos + 9..].chars().take(8).collect();
-                            let eta_str = if speed > 0.01 && dur > secs {
-                                format_hms((dur - secs) / speed)
+                            let eta_secs = if speed > 0.01 && dur > secs {
+                                (dur - secs) / speed
+                            } else {
+                                0.0
+                            };
+                            let eta_str = if eta_secs > 0.0 {
+                                format_hms(eta_secs)
                             } else {
                                 String::new()
                             };
@@ -462,6 +468,7 @@ pub async fn start_encoding(
                                     time_str,
                                     fps,
                                     eta_str,
+                                    eta_secs,
                                 },
                             );
                         }
@@ -500,6 +507,9 @@ pub async fn start_encoding(
         }
 
         if was_cancelled {
+            // El parcial de un cancelado no se queda pudriendo la carpeta:
+            // final_output no existía antes de este trabajo (unique_output).
+            let _ = std::fs::remove_file(&final_output);
             return Ok(EncodeResult {
                 success: false,
                 compressed_size: None,
@@ -526,6 +536,8 @@ pub async fn start_encoding(
         }
     }
 
+    // La escalera se agotó: ni rastro del parcial.
+    let _ = std::fs::remove_file(&final_output);
     Ok(EncodeResult {
         success: false,
         compressed_size: None,

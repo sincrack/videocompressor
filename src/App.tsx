@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks } from 'lucide-react'
+import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks, FileText } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -51,6 +51,12 @@ const normalizeLang = (raw?: string): string => {
 const sanitizeName = (name: string) => {
   if (!name) return '';
   return name.replace(/[\\/:*?"<>|]/g, '');
+};
+
+const fmtDur = (secs: number) => {
+  const s = Math.max(0, Math.round(secs));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`;
 };
 
 const formatBytes = (bytes: number, decimals = 2) => {
@@ -296,6 +302,12 @@ function App() {
               selectedAudio,
               selectedSubtitles,
               originalSize: info.sizeBytes || 0,
+              note: (() => {
+                const v = info.tracks.find(t => t.type === 'video');
+                return !!v && v.codec.toLowerCase().includes('hevc') && /_h265$/i.test(job.fileName.replace(/\.[^.]+$/, ''))
+                  ? 'Ya comprimido por esta app'
+                  : undefined;
+              })(),
               status: 'review' as const
             };
           }
@@ -459,6 +471,19 @@ function App() {
     setShowTmdbModal(false);
   };
 
+  const renameInPlace = async (jobId: string) => {
+    const job = jobs.find(j => j.id === jobId);
+    if (!job) return;
+    const newName = /\.[^.]+$/.test(job.outputName) ? job.outputName : job.outputName + '.mkv';
+    try {
+      const res = await invoke<string>('rename_file', { path: job.filePath, newName });
+      const base = res.replace(/\\/g, '/').split('/').pop() || newName;
+      setJobs(prev => prev.map(j => j.id === jobId ? { ...j, filePath: res, fileName: base } : j));
+    } catch (err) {
+      alert(typeof err === 'string' ? err : (err as any)?.message || String(err));
+    }
+  };
+
   const toggleTrack = (jobId: string, trackType: 'audio'|'subtitle', trackIndex: number) => {
     setJobs(prev => prev.map(j => {
       if (j.id === jobId) {
@@ -487,11 +512,11 @@ function App() {
     let outputPath = outDir ? `${outDir}${pathSeparator}${job.outputName}` : job.filePath.replace(/[^\\/]+$/, job.outputName);
     if (!outputPath.endsWith('.mkv')) outputPath += '.mkv';
 
-    const unlistenProgress = await listen<{ percent: number, timeStr: string, fps: number, etaStr: string }>(
+    const unlistenProgress = await listen<{ percent: number, timeStr: string, fps: number, etaStr: string, etaSecs: number }>(
       `encoding-progress-${job.id}`,
       (e) => {
         const data = e.payload;
-        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, progress: data.percent, timeRemaining: data.timeStr, fps: data.fps, eta: data.etaStr } : j));
+        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, progress: data.percent, timeRemaining: data.timeStr, fps: data.fps, eta: data.etaStr, etaSec: data.etaSecs } : j));
       }
     );
 
@@ -919,6 +944,8 @@ function App() {
               const completedCount = queueJobs.filter(j => j.status === 'completed').length;
               const errorCount = queueJobs.filter(j => j.status === 'error').length;
               const overallProgress = totalCount > 0 ? Math.round(queueJobs.reduce((acc, j) => acc + j.progress, 0) / totalCount) : 0;
+              const etaTotal = queueJobs.filter(j => j.status === 'processing').reduce((a, j) => a + (j.etaSec ?? 0), 0);
+              const enCola = queueJobs.filter(j => j.status === 'queued').length;
               const isProcessing = jobs.some(j => j.status === 'processing');
               
               return (
@@ -929,7 +956,7 @@ function App() {
                         {isProcessing ? 'Cola en Proceso' : 'Cola Finalizada'}
                       </span>
                       <strong style={{ fontSize: '0.9rem' }}>
-                        {completedCount} de {totalCount} completados {errorCount > 0 ? `(${errorCount} con errores)` : ''}
+                        {completedCount} de {totalCount} completados {errorCount > 0 ? `(${errorCount} con errores)` : ''}{etaTotal > 0 ? ` · quedan ~${fmtDur(etaTotal)}${enCola > 0 ? ` (+${enCola} en cola)` : ''}` : ''}
                       </strong>
                     </div>
                     <span style={{ fontSize: '0.9rem', color: isProcessing ? 'var(--accent)' : '#10b981', fontWeight: 'bold' }}>
@@ -989,6 +1016,11 @@ function App() {
                           <ListChecks size={14} /> Añadir a la cola
                         </button>
                       )}
+                      {(job.status === 'review' || job.status === 'queued') && job.outputName !== job.fileName && (
+                        <button className="btn-secondary" style={{ padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '0.25rem' }} onClick={() => renameInPlace(job.id)} title="Renombrar el archivo original en su carpeta, sin comprimir">
+                          <FileText size={14} /> Renombrar
+                        </button>
+                      )}
                       {(job.status === 'probing' || job.status === 'review' || job.status === 'queued') && (
                         <button onClick={() => removeJob(job.id)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
                           <Trash2 size={16} />
@@ -998,6 +1030,9 @@ function App() {
                         <button className="btn-secondary" style={{ padding: '4px 8px', borderColor: 'var(--error)' }} onClick={() => cancelJob(job.id)}>
                           <XCircle size={14} color="var(--error)" /> Cancelar
                         </button>
+                      )}
+                      {job.note && (
+                        <span style={{ background: 'rgba(245,158,11,0.15)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.35)', padding: '4px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 'bold' }} title="El vídeo ya es HEVC y su nombre sigue el patrón _h265 de esta app">⚠ {job.note}</span>
                       )}
                       <span className={`job-status status-${job.status}`}>
                         {(job.status === 'processing' || job.status === 'probing') && <Loader2 size={14} className="spin" />}

@@ -57,6 +57,7 @@ fn main() {
             ffmpeg::cancel_encoding,
             scan_paths,
             trash_file,
+            rename_file,
             shutdown_system,
             suspend_system,
             detect_gpu
@@ -102,6 +103,25 @@ fn scan_paths(paths: Vec<String>) -> Vec<String> {
 #[tauri::command]
 fn trash_file(path: String) -> Result<(), String> {
     trash::delete(&path).map_err(|e| format!("No se pudo mover a la papelera: {e}"))
+}
+
+/// Renombra el archivo original en su propia carpeta (sin comprimir).
+/// El destino se calcula en el frente (misma carpeta + outputName).
+#[tauri::command]
+fn rename_file(path: String, new_name: String) -> Result<String, String> {
+    let old = std::path::Path::new(&path);
+    let parent = old
+        .parent()
+        .ok_or_else(|| "Ruta sin carpeta contenedora".to_string())?;
+    let target = parent.join(&new_name);
+    if target == old {
+        return Ok(path);
+    }
+    if target.exists() {
+        return Err(format!("Ya existe un archivo llamado «{new_name}» en esa carpeta"));
+    }
+    std::fs::rename(old, &target).map_err(|e| format!("No se pudo renombrar: {e}"))?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
