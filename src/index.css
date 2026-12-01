@@ -236,6 +236,9 @@ body {
   font-weight: 600;
 }
 
+.status-probing { background-color: #334155; color: #cbd5e1; }
+.status-review { background-color: #78350f; color: #fde68a; }
+.status-queued { background-color: #155e75; color: #a5f3fc; }
 .status-pending { background-color: #334155; color: #cbd5e1; }
 .status-processing { background-color: #1e40af; color: #bfdbfe; }
 .status-completed { background-color: #166534; color: #bbf7d0; }

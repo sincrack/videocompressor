@@ -16,13 +16,16 @@ export interface MediaInfo {
   sizeBytes?: number;
 }
 
+// Lifecycle: probing -> review -> queued -> processing -> completed | error
+export type JobStatus = 'probing' | 'review' | 'queued' | 'processing' | 'completed' | 'error';
+
 export interface Job {
   id: string;
   filePath: string;
   fileName: string;
   outputName: string;
   mediaInfo: MediaInfo | null;
-  status: 'pending' | 'processing' | 'completed' | 'error';
+  status: JobStatus;
   progress: number;
   timeRemaining?: string;
   fps?: number;

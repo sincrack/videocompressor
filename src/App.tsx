@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive } from 'lucide-react'
+import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks } from 'lucide-react'
 import { Job, TrackInfo } from './types'
 import logo from './assets/sincrack_logo.png'
 
@@ -26,6 +26,15 @@ const formatBytes = (bytes: number, decimals = 2) => {
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  probing: 'ANALIZANDO',
+  review: 'REVISAR',
+  queued: 'EN COLA',
+  processing: 'CODIFICANDO',
+  completed: 'COMPLETADO',
+  error: 'ERROR',
 };
 
 function App() {
@@ -129,8 +138,8 @@ function App() {
       return;
     }
 
-    // Buscar la siguiente tarea pendiente
-    const nextJob = jobs.find(j => j.status === 'pending');
+    // Buscar la siguiente tarea en cola
+    const nextJob = jobs.find(j => j.status === 'queued');
     if (nextJob) {
       if (processingJobIdRef.current !== nextJob.id) {
         processingJobIdRef.current = nextJob.id;
@@ -181,7 +190,7 @@ function App() {
         fileName: origName,
         outputName: origName.replace(/\.[^/.]+$/, "") + '_h265.mkv',
         mediaInfo: null,
-        status: 'pending',
+        status: 'probing',
         progress: 0,
         selectedAudio: [],
         selectedSubtitles: []
@@ -239,7 +248,8 @@ function App() {
               outputName: newOutputName,
               selectedAudio,
               selectedSubtitles,
-              originalSize: info.sizeBytes || 0
+              originalSize: info.sizeBytes || 0,
+              status: 'review' as const
             };
           }
           return j;
@@ -309,7 +319,7 @@ function App() {
       const cleanTitle = sanitizeName(result.title || result.name);
       const yearStr = year ? ` (${year})` : '';
       
-      for (const job of jobs.filter(j => j.status === 'pending')) {
+      for (const job of jobs.filter(j => j.status === 'review' || j.status === 'queued')) {
         previews[job.id] = `${cleanTitle}${yearStr}.mkv`;
       }
     } else {
@@ -317,7 +327,7 @@ function App() {
       const seriesName = sanitizeName(result.name);
       const seasonMap = new Map<number, Job[]>();
       
-      for (const job of jobs.filter(j => j.status === 'pending')) {
+      for (const job of jobs.filter(j => j.status === 'review' || j.status === 'queued')) {
         const match = job.fileName.match(/(\d+)x(\d+)/i) || job.fileName.match(/s(\d+)e(\d+)/i) || job.fileName.match(/episodio (\d+)/i);
         let season = 1;
         let episode = 1;
@@ -478,14 +488,34 @@ function App() {
     await window.ipcRenderer.invoke('cancel-encoding', jobId);
   };
 
+  // Reanuda la cola si estaba parada; cancela la cuenta atras de apagado si vuelve a haber trabajo
+  const ensureQueueRunning = () => {
+    if (countdown !== null) {
+      setCountdown(null);
+      setCountdownType(null);
+    }
+    if (!isQueueActiveRef.current) {
+      queueProcessedCountRef.current = 0;
+      queueHasErrorsRef.current = false;
+      setIsQueueActive(true);
+    }
+  };
+
+  const enqueueJob = (jobId: string) => {
+    setJobs(prev => prev.map(j => j.id === jobId && j.status === 'review' ? { ...j, status: 'queued' as const } : j));
+    ensureQueueRunning();
+  };
+
+  const enqueueAll = () => {
+    setJobs(prev => prev.map(j => j.status === 'review' ? { ...j, status: 'queued' as const } : j));
+    ensureQueueRunning();
+  };
+
   const startAll = () => {
     if (isQueueActive) return;
-    const hasPending = jobs.some(j => j.status === 'pending');
-    if (!hasPending) return;
-
-    queueProcessedCountRef.current = 0;
-    queueHasErrorsRef.current = false;
-    setIsQueueActive(true);
+    const hasWork = jobs.some(j => j.status === 'review' || j.status === 'queued');
+    if (!hasWork) return;
+    enqueueAll();
   };
 
   const stopAll = async () => {
@@ -504,7 +534,7 @@ function App() {
     setJobs(prev => prev.filter(j => j.status !== 'completed' && j.status !== 'error'));
   };
 
-  const pendingJobs = jobs.filter(j => j.status === 'pending');
+  const enqueueableJobs = jobs.filter(j => j.status === 'review' || j.status === 'queued');
   const sessionSaved = jobs.reduce((acc, job) => {
     if (job.status === 'completed' && job.originalSize && job.compressedSize && job.originalSize > job.compressedSize) {
       return acc + (job.originalSize - job.compressedSize);
@@ -651,14 +681,18 @@ function App() {
                 {tmdbIsLoading && tmdbSelectedId && <Loader2 className="spin" />}
                 {!tmdbIsLoading && tmdbSelectedId && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                    {pendingJobs.length === 0 && <p style={{color: 'var(--text-muted)'}}>No hay archivos en la lista principal.</p>}
-                    {pendingJobs.map(job => (
+                    {enqueueableJobs.length === 0 && <p style={{color: 'var(--text-muted)'}}>No hay archivos pendientes que renombrar.</p>}
+                    {enqueueableJobs.map(job => (
                       <div key={job.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '1rem', alignItems: 'center', background: 'rgba(0,0,0,0.2)', padding: '0.5rem', borderRadius: '4px' }}>
                         <span style={{ fontSize: '0.85rem', wordBreak: 'break-all', color: 'var(--text-muted)' }}>{job.fileName}</span>
                         <span style={{ color: 'var(--accent)' }}>➡️</span>
-                        <span style={{ fontSize: '0.85rem', wordBreak: 'break-all', color: tmdbPreviewMap[job.id] ? 'white' : 'var(--error)' }}>
-                          {tmdbPreviewMap[job.id] || 'No se encontró coincidencia'}
-                        </span>
+                        <input
+                          type="text"
+                          value={tmdbPreviewMap[job.id] || ''}
+                          placeholder="Sin coincidencia: escribe un nombre"
+                          onChange={e => setTmdbPreviewMap(prev => ({ ...prev, [job.id]: e.target.value }))}
+                          style={{ fontSize: '0.85rem', wordBreak: 'break-all', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border)', color: 'white', padding: '0.25rem 0.5rem', borderRadius: '4px' }}
+                        />
                       </div>
                     ))}
                   </div>
@@ -668,7 +702,7 @@ function App() {
 
             <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
               <button className="btn-secondary" onClick={() => setShowTmdbModal(false)}>Cancelar</button>
-              <button className="btn-primary" onClick={applyTmdbPreview} disabled={!tmdbSelectedId || pendingJobs.length === 0}>
+              <button className="btn-primary" onClick={applyTmdbPreview} disabled={!tmdbSelectedId || enqueueableJobs.length === 0}>
                 <CheckCircle2 size={16} /> Aplicar Nombres
               </button>
             </div>
@@ -768,7 +802,7 @@ function App() {
               className="btn-primary" 
               style={{ width: '100%', justifyContent: 'center', padding: '1rem' }} 
               onClick={startAll}
-              disabled={jobs.filter(j => j.status === 'pending').length === 0}
+              disabled={!jobs.some(j => j.status === 'review' || j.status === 'queued')}
             >
               <Play size={20} /> Comprimir Todo
             </button>
@@ -783,6 +817,11 @@ function App() {
             <h1>Video Compressor</h1>
           </div>
           <div style={{ display: 'flex', gap: '1rem' }}>
+            {jobs.some(j => j.status === 'review') && (
+              <button className="btn-secondary" onClick={enqueueAll}>
+                <ListChecks size={16} /> Encolar todos ({jobs.filter(j => j.status === 'review').length})
+              </button>
+            )}
             {jobs.some(j => j.status === 'completed' || j.status === 'error') && (
               <button className="btn-secondary" onClick={clearCompleted}>
                 Limpiar Finalizados/Errores
@@ -801,11 +840,12 @@ function App() {
           </div>
         ) : (
           <>
-            {jobs.some(j => j.status === 'processing' || j.status === 'completed' || j.status === 'error') && (() => {
-              const totalCount = jobs.length;
-              const completedCount = jobs.filter(j => j.status === 'completed').length;
-              const errorCount = jobs.filter(j => j.status === 'error').length;
-              const overallProgress = Math.round(jobs.reduce((acc, j) => acc + j.progress, 0) / totalCount);
+            {jobs.some(j => j.status === 'processing' || j.status === 'completed' || j.status === 'error' || j.status === 'queued') && (() => {
+              const queueJobs = jobs.filter(j => j.status !== 'probing' && j.status !== 'review');
+              const totalCount = queueJobs.length;
+              const completedCount = queueJobs.filter(j => j.status === 'completed').length;
+              const errorCount = queueJobs.filter(j => j.status === 'error').length;
+              const overallProgress = totalCount > 0 ? Math.round(queueJobs.reduce((acc, j) => acc + j.progress, 0) / totalCount) : 0;
               const isProcessing = jobs.some(j => j.status === 'processing');
               
               return (
@@ -837,7 +877,7 @@ function App() {
                   <div className="job-info">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1 }}>
                       <span className="job-name" style={{ color: 'var(--text-muted)' }}>Original: {job.fileName}</span>
-                      {job.status === 'pending' ? (
+                      {(job.status === 'review' || job.status === 'queued') ? (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                           <Edit3 size={14} color="var(--accent)" />
                           <input 
@@ -871,7 +911,12 @@ function App() {
                           <Terminal size={14} /> Logs
                         </button>
                       )}
-                      {job.status === 'pending' && (
+                      {job.status === 'review' && (
+                        <button className="btn-primary" style={{ padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '0.35rem', whiteSpace: 'nowrap' }} onClick={() => enqueueJob(job.id)}>
+                          <ListChecks size={14} /> Añadir a la cola
+                        </button>
+                      )}
+                      {(job.status === 'probing' || job.status === 'review' || job.status === 'queued') && (
                         <button onClick={() => removeJob(job.id)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
                           <Trash2 size={16} />
                         </button>
@@ -882,10 +927,12 @@ function App() {
                         </button>
                       )}
                       <span className={`job-status status-${job.status}`}>
-                        {job.status === 'processing' && <Loader2 size={14} className="spin" />}
+                        {(job.status === 'processing' || job.status === 'probing') && <Loader2 size={14} className="spin" />}
                         {job.status === 'completed' && <CheckCircle2 size={14} />}
                         {job.status === 'error' && <AlertCircle size={14} />}
-                        {job.status.toUpperCase()}
+                        {job.status === 'review' && <Clapperboard size={14} />}
+                        {job.status === 'queued' && <ListChecks size={14} />}
+                        {STATUS_LABELS[job.status] || job.status.toUpperCase()}
                       </span>
                     </div>
                   </div>
@@ -899,7 +946,7 @@ function App() {
                   )}
                 </div>
 
-                {job.mediaInfo && job.status === 'pending' && (
+                {job.mediaInfo && (job.status === 'review' || job.status === 'queued') && (
                   <div className="job-tracks">
                     <div className="track-section">
                       <strong>Audios:</strong>
