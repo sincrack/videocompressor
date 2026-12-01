@@ -7,13 +7,15 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::resolve_bin;
 
 /// Oculta la consola de los hijos en Windows.
+/// tokio::process::Command expone creation_flags como método propio en Windows
+/// (no es el CommandExt de std, que solo lo implementa para std::process::Command).
 #[cfg(windows)]
-pub fn no_window<T: std::os::windows::process::CommandExt>(cmd: &mut T) {
+pub fn no_window(cmd: &mut tokio::process::Command) {
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 }
 
 #[cfg(not(windows))]
-pub fn no_window<T>(_cmd: &mut T) {}
+pub fn no_window(_cmd: &mut tokio::process::Command) {}
 
 // ---------- ffprobe ----------
 
