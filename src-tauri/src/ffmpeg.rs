@@ -280,7 +280,7 @@ fn parse_hms_at(s: &str, start: usize) -> Option<f64> {
     let rest = s.get(start..)?.trim_start();
     let token: String = rest
         .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ':')
         .collect();
     let parts: Vec<&str> = token.split(':').collect();
     if parts.len() != 3 {
