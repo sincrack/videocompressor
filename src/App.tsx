@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
 import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks, FileText } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
+import { getVersion } from '@tauri-apps/api/app'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -59,6 +61,18 @@ const fmtDur = (secs: number) => {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`;
 };
 
+// Comparación semver sencilla ("v1.2.10" > "v1.2.9")
+const isNewerTag = (tag: string, current: string) => {
+  const a = tag.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const b = current.split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const x = a[i] ?? 0, y = b[i] ?? 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+};
+
 const formatBytes = (bytes: number, decimals = 2) => {
   if (bytes === 0) return '0 B';
   const k = 1024;
@@ -87,6 +101,11 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [prefLangs, setPrefLangs] = useState<string[]>(JSON.parse(localStorage.getItem('prefLangsList') || '["spa", "eng"]'));
   const [tmdbKey, setTmdbKey] = useState(localStorage.getItem('tmdbKey') || '');
+
+  // Aviso de actualización: una comprobación al día contra la Release de GitHub
+  const REPO_LATEST = 'https://api.github.com/repos/sincrack/videocompressor/releases/latest';
+  const [appVersion, setAppVersion] = useState('');
+  const [latestRelease, setLatestRelease] = useState<{ tag: string; url: string } | null>(null);
   
   // Auto-apagado y suspensión (Desactivados por defecto)
   const [autoShutdown, setAutoShutdown] = useState<boolean>(localStorage.getItem('autoShutdown') === 'true');
@@ -159,6 +178,37 @@ function App() {
       localStorage.setItem('hwProfile', profile);
     }
   }, [profile]);
+
+  // Comprobación de actualización: máximo una consulta al día; si falla, silencio.
+  useEffect(() => {
+    const check = async () => {
+      try {
+        const version = await getVersion();
+        setAppVersion(version);
+        const dismissed = localStorage.getItem('updateDismissed') || '';
+        const today = new Date().toISOString().slice(0, 10);
+        const apply = (tag: string, url: string) => {
+          if (isNewerTag(tag, version) && dismissed !== tag) setLatestRelease({ tag, url });
+        };
+        if (localStorage.getItem('updateCheckDay') === today) {
+          const cached = (localStorage.getItem('updateLatest') || '').split('|');
+          if (cached[0] && cached[1]) apply(cached[0], cached[1]);
+          return;
+        }
+        const res = await fetch(REPO_LATEST, { headers: { 'Accept': 'application/vnd.github+json' } });
+        if (!res.ok) return;
+        const data = await res.json();
+        const tag = typeof data?.tag_name === 'string' ? data.tag_name : '';
+        const url = typeof data?.html_url === 'string' ? data.html_url : '';
+        if (tag && url) {
+          localStorage.setItem('updateCheckDay', today);
+          localStorage.setItem('updateLatest', `${tag}|${url}`);
+          apply(tag, url);
+        }
+      } catch { /* sin conexión o API caprichosa: mañana será */ }
+    };
+    check();
+  }, []);
 
   useEffect(() => {
     if (viewingLogsJobId) {
@@ -913,6 +963,20 @@ function App() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
             <img src={logo} alt="SinCracK Logo" style={{ height: '48px', objectFit: 'contain' }} />
             <h1>Video Compressor</h1>
+            {latestRelease && (
+              <button
+                className="btn-secondary"
+                style={{ fontSize: '0.75rem', padding: '0.3rem 0.7rem', borderColor: '#f59e0b', color: '#fbbf24' }}
+                title={`Tiene la ${appVersion}. Abrir la release ${latestRelease.tag} en el navegador`}
+                onClick={() => {
+                  localStorage.setItem('updateDismissed', latestRelease.tag);
+                  setLatestRelease(null);
+                  openUrl(latestRelease.url).catch(() => {});
+                }}
+              >
+                <Film size={14} /> {latestRelease.tag} disponible
+              </button>
+            )}
           </div>
           <div style={{ display: 'flex', gap: '1rem' }}>
             {jobs.some(j => j.status === 'review') && (

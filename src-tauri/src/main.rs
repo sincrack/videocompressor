@@ -50,6 +50,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(ffmpeg::JobState::default())
         .invoke_handler(tauri::generate_handler![
             ffmpeg::get_media_info,
