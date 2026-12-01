@@ -66,12 +66,17 @@ export interface EncodeOptions {
   jobId: string;
   inputPath: string;
   outputPath: string;
-  hardwareProfile: string; // 'hevc_qsv', 'hevc_nvenc', 'libx265'
+  hardwareProfile: string; // 'hevc_qsv', 'hevc_nvenc', 'hevc_amf', 'hevc_videotoolbox', 'libx265'
   globalQuality: string;
   selectedAudioIndices: number[];
   selectedSubtitleIndices: number[];
   onProgress?: (percent: number, timeStr: string, fps: number) => void;
   onLog?: (msg: string) => void;
+}
+
+interface AttemptConfig {
+  videoCodec: string;
+  subCodec: 'copy' | 'ass';
 }
 
 const activeProcesses = new Map<string, any>();
@@ -84,71 +89,76 @@ export function cancelEncoding(jobId: string) {
   }
 }
 
-export function startEncoding(options: EncodeOptions): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const args = [
-      '-y', // Overwrite
-      '-i', options.inputPath,
-    ];
+function buildFfmpegArgs(options: EncodeOptions, attempt: AttemptConfig): string[] {
+  const args = [
+    '-y', // Overwrite
+    '-i', options.inputPath,
+  ];
 
-    // Map video (always map the first video track)
-    args.push('-map', '0:v:0');
-    
-    // Map selected audio
-    options.selectedAudioIndices.forEach(idx => {
-      args.push('-map', `0:${idx}`);
-    });
+  // Map video (always map the first video track)
+  args.push('-map', '0:v:0');
 
-    // Map selected subtitles
-    options.selectedSubtitleIndices.forEach(idx => {
-      args.push('-map', `0:${idx}`);
-    });
+  // Map selected audio
+  options.selectedAudioIndices.forEach(idx => {
+    args.push('-map', `0:${idx}`);
+  });
 
-    // Video codec and quality
-    args.push('-c:v', options.hardwareProfile);
+  // Map selected subtitles
+  options.selectedSubtitleIndices.forEach(idx => {
+    args.push('-map', `0:${idx}`);
+  });
+
+  // Video codec and quality (each encoder has its own dialect)
+  args.push('-c:v', attempt.videoCodec);
+
+  if (attempt.videoCodec === 'hevc_videotoolbox') {
+    // VideoToolbox does not understand -preset; it uses its own q:v scale
+    args.push('-q:v', '50');
+  } else if (attempt.videoCodec === 'hevc_amf') {
+    // AMF has no "medium" preset; it uses -quality plus a rate control mode
+    args.push('-quality', 'balanced');
+    args.push('-rc', 'cqp', '-qp_i', options.globalQuality, '-qp_p', options.globalQuality);
+  } else if (attempt.videoCodec === 'hevc_nvenc') {
     args.push('-preset', 'medium');
-    
-    // Some profiles use -global_quality, others use -crf or -cq.
-    // QSV uses -global_quality, NVENC uses -cq, libx265 uses -crf.
-    if (options.hardwareProfile === 'hevc_qsv') {
-      args.push('-global_quality', options.globalQuality);
-    } else if (options.hardwareProfile === 'hevc_nvenc') {
-      args.push('-cq', options.globalQuality);
-    } else if (options.hardwareProfile === 'hevc_videotoolbox') {
-      args.push('-q:v', '50'); // VideoToolbox uses a different scale, typical default quality
-    } else {
-      args.push('-crf', options.globalQuality);
-    }
+    // -cq only takes effect with an explicit rate control mode; -b:v 0 lets quality drive size
+    args.push('-rc', 'vbr', '-cq', options.globalQuality, '-b:v', '0');
+  } else if (attempt.videoCodec === 'hevc_qsv') {
+    args.push('-preset', 'medium');
+    args.push('-global_quality', options.globalQuality);
+  } else {
+    // libx265 (CPU)
+    args.push('-preset', 'medium');
+    args.push('-crf', options.globalQuality);
+  }
 
-    // Audio codec
-    if (options.selectedAudioIndices.length > 0) {
-      args.push('-c:a', 'copy');
-    }
-    
-    // Subtitle codec
-    if (options.selectedSubtitleIndices.length > 0) {
-      if (options.inputPath.toLowerCase().endsWith('.mp4')) {
-        args.push('-c:s', 'ass');
-      } else {
-        args.push('-c:s', 'copy');
-      }
-    }
+  // Audio codec
+  if (options.selectedAudioIndices.length > 0) {
+    args.push('-c:a', 'copy');
+  }
 
-    // Output
-    args.push(options.outputPath);
+  // Subtitle codec (output is always Matroska; 'ass' is the safe conversion fallback)
+  if (options.selectedSubtitleIndices.length > 0) {
+    args.push('-c:s', attempt.subCodec);
+  }
 
-    // Provide ffmpeg with standard output instead of terminal
-    args.push('-progress', '-');
-    args.push('-nostats');
+  // -progress must come BEFORE the output file so it applies to it
+  args.push('-progress', '-', '-nostats');
 
+  // Output
+  args.push(options.outputPath);
+
+  return args;
+}
+
+function spawnAttempt(options: EncodeOptions, args: string[]): Promise<{ code: number | null; stderrLog: string }> {
+  return new Promise((resolve) => {
     console.log(`Starting ffmpeg with args: ${args.join(' ')}`);
-    
+
     // @ts-ignore
     const ffmpegExe = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
     const ffmpeg = spawn(ffmpegExe, args);
     activeProcesses.set(options.jobId, ffmpeg);
 
-    let durationStr = '00:00:00.00';
     let durationSeconds = 1; // Default to avoid division by zero
     let stderrLog = '';
     let currentFps = 0;
@@ -167,15 +177,14 @@ export function startEncoding(options: EncodeOptions): Promise<void> {
       // Extract duration from initial info
       const durationMatch = msg.match(/Duration: (\d{2}:\d{2}:\d{2}\.\d{2})/);
       if (durationMatch) {
-        durationStr = durationMatch[1];
-        durationSeconds = timeToSeconds(durationStr);
+        durationSeconds = timeToSeconds(durationMatch[1]);
       }
     });
 
     ffmpeg.stdout.on('data', (data) => {
       const msg = data.toString();
       if (options.onLog) options.onLog(msg);
-      
+
       const fpsMatch = msg.match(/fps=\s*([\d.]+)/);
       if (fpsMatch) {
         currentFps = parseFloat(fpsMatch[1]);
@@ -193,18 +202,53 @@ export function startEncoding(options: EncodeOptions): Promise<void> {
 
     ffmpeg.on('close', (code) => {
       activeProcesses.delete(options.jobId);
-      if (code === 0) {
-        resolve();
-      } else if (code === null) {
-        reject(new Error(`Cancelado por el usuario`));
-      } else {
-        // Extract the last few lines of stderr to show a meaningful error
-        const logLines = stderrLog.trim().split('\n');
-        const lastLines = logLines.slice(-5).join('\n');
-        reject(new Error(`FFmpeg falló (código ${code}):\n${lastLines}`));
-      }
+      resolve({ code, stderrLog });
     });
-    
-    ffmpeg.on('error', (err) => reject(err));
+
+    ffmpeg.on('error', (err: Error) => {
+      activeProcesses.delete(options.jobId);
+      resolve({ code: -1, stderrLog: stderrLog + '\n' + err.message });
+    });
   });
+}
+
+export async function startEncoding(options: EncodeOptions): Promise<void> {
+  const wantsSubs = options.selectedSubtitleIndices.length > 0;
+  const baseCodec = options.hardwareProfile || 'libx265';
+
+  // Graceful degradation ladder:
+  // 1) Requested encoder + subtitle copy
+  // 2) Requested encoder + subtitles converted to ASS (PGS/WebVTT/DVB cannot be copied to MKV)
+  // 3) CPU libx265 fallback (10-bit sources, unsupported HW encoder, etc.)
+  const attempts: AttemptConfig[] = [{ videoCodec: baseCodec, subCodec: 'copy' }];
+  if (wantsSubs) attempts.push({ videoCodec: baseCodec, subCodec: 'ass' });
+  if (baseCodec !== 'libx265') {
+    attempts.push({ videoCodec: 'libx265', subCodec: wantsSubs ? 'ass' : 'copy' });
+  }
+
+  let lastCode: number | null = null;
+  let lastError = '';
+
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    const { code, stderrLog } = await spawnAttempt(options, buildFfmpegArgs(options, attempt));
+
+    if (code === 0) return;
+
+    // Killed by the user: never retry
+    if (code === null) {
+      throw new Error(`Cancelado por el usuario`);
+    }
+
+    lastCode = code;
+    const logLines = stderrLog.trim().split('\n');
+    lastError = logLines.slice(-5).join('\n');
+
+    const next = attempts[i + 1];
+    if (next && options.onLog) {
+      options.onLog(`\n⚠️ FFmpeg falló con ${attempt.videoCodec} (subtítulos: ${attempt.subCodec}). Reintentando con ${next.videoCodec} (subtítulos: ${next.subCodec})...\n`);
+    }
+  }
+
+  throw new Error(`FFmpeg falló (código ${lastCode}):\n${lastError}`);
 }
