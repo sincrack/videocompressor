@@ -40,6 +40,7 @@ pub struct ProbeResult {
     pub title: Option<String>,
     pub tracks: Vec<TrackInfo>,
     pub size_bytes: u64,
+    pub duration: f64,
 }
 
 #[derive(Deserialize, Default)]
@@ -63,6 +64,8 @@ struct ProbeStream {
 struct ProbeFormat {
     #[serde(default)]
     tags: HashMap<String, String>,
+    #[serde(default)]
+    duration: Option<String>,
 }
 
 #[tauri::command]
@@ -73,7 +76,7 @@ pub async fn get_media_info(app: AppHandle, path: String) -> Result<ProbeResult,
         "-v",
         "error",
         "-show_entries",
-        "stream=index,codec_type,codec_name:stream_tags=language,title:format_tags=show,season_number,episode_id,title",
+        "stream=index,codec_type,codec_name:stream_tags=language,title:format=duration:format_tags=show,season_number,episode_id,title",
         "-of",
         "json",
         &path,
@@ -95,7 +98,14 @@ pub async fn get_media_info(app: AppHandle, path: String) -> Result<ProbeResult,
     let probe: Probe = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("No se pudo interpretar la salida de ffprobe: {e}"))?;
 
-    let format_tags = probe.format.map(|f| f.tags).unwrap_or_default();
+    let format_tags = probe.format.as_ref().map(|f| f.tags.clone()).unwrap_or_default();
+    let duration = probe
+        .format
+        .as_ref()
+        .and_then(|f| f.duration.as_deref())
+        .and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| *d > 0.0)
+        .unwrap_or(0.0);
     let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
 
     let tracks = probe
@@ -120,6 +130,7 @@ pub async fn get_media_info(app: AppHandle, path: String) -> Result<ProbeResult,
         title: first("title"),
         tracks,
         size_bytes,
+        duration,
     })
 }
 
@@ -129,6 +140,8 @@ pub async fn get_media_info(app: AppHandle, path: String) -> Result<ProbeResult,
 #[serde(rename_all = "camelCase")]
 pub struct EncodeOptions {
     pub job_id: String,
+    #[serde(default)]
+    pub total_duration: f64,
     pub input_path: String,
     pub output_path: String,
     pub hardware_profile: String,
@@ -229,9 +242,11 @@ fn build_args(opts: &EncodeOptions, video_codec: &str, sub_codec: &str) -> Vec<S
         args.push(sub_codec.into());
     }
 
-    // -progress debe ir antes del fichero de salida para aplicarse a él
+    // -progress debe ir antes del fichero de salida para aplicarse a él.
+    // pipe:2 → el progreso viaja por stderr, el canal que se comprueba que
+    // fluye en vivo bajo Windows (stdout podía quedarse retenido en el pipe).
     args.push("-progress".into());
-    args.push("-".into());
+    args.push("pipe:2".into());
     args.push("-nostats".into());
 
     args.push(opts.output_path.clone());
@@ -299,7 +314,7 @@ pub async fn start_encoding(
         let args = build_args(&opts, &codec, subc);
         let mut cmd = tokio::process::Command::new(&ffmpeg);
         cmd.args(&args)
-            .stdout(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
         no_window(&mut cmd);
 
@@ -318,19 +333,23 @@ pub async fn start_encoding(
             state.pids.lock().unwrap().insert(jid.clone(), pid);
         }
 
-        let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        let duration = Arc::new(Mutex::new(1.0f64));
+        let duration = Arc::new(Mutex::new(if opts.total_duration > 0.0 {
+            opts.total_duration
+        } else {
+            1.0
+        }));
         let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
 
-        // stderr → eventos de log + duración
+        // stderr → eventos de log + duración + progreso (-progress pipe:2)
         if let Some(stderr) = stderr {
             let app2 = app.clone();
             let jid2 = jid.clone();
             let dur2 = duration.clone();
             let tail2 = stderr_tail.clone();
             tauri::async_runtime::spawn(async move {
+                let mut fps = 0.0f64;
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(pos) = line.find("Duration:") {
@@ -338,27 +357,6 @@ pub async fn start_encoding(
                             *dur2.lock().unwrap() = secs.max(1.0);
                         }
                     }
-                    {
-                        let mut tail = tail2.lock().unwrap();
-                        if tail.len() >= 60 {
-                            tail.pop_front();
-                        }
-                        tail.push_back(line.clone());
-                    }
-                    let _ = app2.emit(&format!("encoding-log-{jid2}"), &line);
-                }
-            });
-        }
-
-        // stdout (-progress) → eventos de progreso
-        if let Some(stdout) = stdout {
-            let app2 = app.clone();
-            let jid2 = jid.clone();
-            let dur2 = duration.clone();
-            tauri::async_runtime::spawn(async move {
-                let mut fps = 0.0f64;
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(pos) = line.find("fps=") {
                         fps = parse_float_at(&line, pos + 4);
                     }
@@ -366,8 +364,7 @@ pub async fn start_encoding(
                         if let Some(secs) = parse_hms_at(&line, pos + 9) {
                             let dur = *dur2.lock().unwrap();
                             let percent = ((secs / dur) * 100.0).clamp(0.0, 100.0).round() as u32;
-                            let time_str: String =
-                                line[pos + 9..].chars().take(8).collect();
+                            let time_str: String = line[pos + 9..].chars().take(8).collect();
                             let _ = app2.emit(
                                 &format!("encoding-progress-{jid2}"),
                                 ProgressPayload {
@@ -378,6 +375,19 @@ pub async fn start_encoding(
                             );
                         }
                     }
+                    // Ruido conocido de muxing MKV: no merece evento de log ni
+                    // desplazar del tail el mensaje de error real.
+                    if line.contains("Starting new cluster due to") {
+                        continue;
+                    }
+                    {
+                        let mut tail = tail2.lock().unwrap();
+                        if tail.len() >= 60 {
+                            tail.pop_front();
+                        }
+                        tail.push_back(line.clone());
+                    }
+                    let _ = app2.emit(&format!("encoding-log-{jid2}"), &line);
                 }
             });
         }

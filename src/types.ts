@@ -14,6 +14,7 @@ export interface MediaInfo {
   title?: string;
   tracks: TrackInfo[];
   sizeBytes?: number;
+  duration?: number;
 }
 
 // Lifecycle: probing -> review -> queued -> processing -> completed | error

@@ -472,6 +472,7 @@ function App() {
     const result = await invoke<{ success: boolean, compressedSize?: number, error?: string }>('start_encoding', {
       opts: {
         jobId: job.id,
+        totalDuration: job.mediaInfo?.duration ?? 0,
         inputPath: job.filePath,
         outputPath: outputPath,
         hardwareProfile: profile,
