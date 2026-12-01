@@ -1,0 +1,454 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use crate::resolve_bin;
+
+/// Oculta la consola de los hijos en Windows.
+#[cfg(windows)]
+pub fn no_window<T: std::os::windows::process::CommandExt>(cmd: &mut T) {
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+pub fn no_window<T>(_cmd: &mut T) {}
+
+// ---------- ffprobe ----------
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackInfo {
+    pub index: u32,
+    #[serde(rename = "type")]
+    pub track_type: String,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub file_path: String,
+    pub show: Option<String>,
+    pub season: Option<String>,
+    pub episode: Option<String>,
+    pub title: Option<String>,
+    pub tracks: Vec<TrackInfo>,
+    pub size_bytes: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct Probe {
+    #[serde(default)]
+    streams: Vec<ProbeStream>,
+    format: Option<ProbeFormat>,
+}
+
+#[derive(Deserialize)]
+struct ProbeStream {
+    index: u32,
+    codec_type: String,
+    #[serde(default)]
+    codec_name: String,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+#[derive(Deserialize, Default)]
+struct ProbeFormat {
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+#[tauri::command]
+pub async fn get_media_info(app: AppHandle, path: String) -> Result<ProbeResult, String> {
+    let ffprobe = resolve_bin(&app, "ffprobe");
+    let mut cmd = tokio::process::Command::new(&ffprobe);
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=index,codec_type,codec_name:stream_tags=language,title:format_tags=show,season_number,episode_id,title",
+        "-of",
+        "json",
+        &path,
+    ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    no_window(&mut cmd);
+
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("No se pudo ejecutar ffprobe ({ffprobe}): {e}"))?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("ffprobe falló: {err}"));
+    }
+
+    let probe: Probe = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("No se pudo interpretar la salida de ffprobe: {e}"))?;
+
+    let format_tags = probe.format.map(|f| f.tags).unwrap_or_default();
+    let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+
+    let tracks = probe
+        .streams
+        .into_iter()
+        .map(|s| TrackInfo {
+            index: s.index,
+            track_type: s.codec_type,
+            codec: s.codec_name,
+            language: s.tags.get("language").cloned().filter(|l| !l.is_empty()),
+            title: s.tags.get("title").cloned().filter(|t| !t.is_empty()),
+        })
+        .collect();
+
+    let first = |key: &str| format_tags.get(key).cloned().filter(|v| !v.is_empty());
+
+    Ok(ProbeResult {
+        file_path: path,
+        show: first("show"),
+        season: first("season_number"),
+        episode: first("episode_id"),
+        title: first("title"),
+        tracks,
+        size_bytes,
+    })
+}
+
+// ---------- codificación ----------
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EncodeOptions {
+    pub job_id: String,
+    pub input_path: String,
+    pub output_path: String,
+    pub hardware_profile: String,
+    pub global_quality: String,
+    pub selected_audio_indices: Vec<u32>,
+    pub selected_subtitle_indices: Vec<u32>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EncodeResult {
+    pub success: bool,
+    pub compressed_size: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ProgressPayload {
+    percent: u32,
+    time_str: String,
+    fps: f64,
+}
+
+#[derive(Default)]
+pub struct JobState {
+    pids: Mutex<HashMap<String, u32>>,
+    cancelled: Mutex<HashSet<String>>,
+}
+
+fn build_args(opts: &EncodeOptions, video_codec: &str, sub_codec: &str) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-y".into(), "-i".into(), opts.input_path.clone()];
+
+    args.push("-map".into());
+    args.push("0:v:0".into());
+    for idx in &opts.selected_audio_indices {
+        args.push("-map".into());
+        args.push(format!("0:{idx}"));
+    }
+    for idx in &opts.selected_subtitle_indices {
+        args.push("-map".into());
+        args.push(format!("0:{idx}"));
+    }
+
+    args.push("-c:v".into());
+    args.push(video_codec.into());
+
+    match video_codec {
+        "hevc_videotoolbox" => {
+            // VideoToolbox no entiende -preset; usa su propia escala q:v
+            args.push("-q:v".into());
+            args.push("50".into());
+        }
+        "hevc_amf" => {
+            // AMF no tiene preset "medium"; usa -quality y un modo de control de tasa
+            args.push("-quality".into());
+            args.push("balanced".into());
+            args.push("-rc".into());
+            args.push("cqp".into());
+            args.push("-qp_i".into());
+            args.push(opts.global_quality.clone());
+            args.push("-qp_p".into());
+            args.push(opts.global_quality.clone());
+        }
+        "hevc_nvenc" => {
+            args.push("-preset".into());
+            args.push("medium".into());
+            // -cq solo surte efecto con un modo de control de tasa explícito; -b:v 0 deja el tamaño en manos de la calidad
+            args.push("-rc".into());
+            args.push("vbr".into());
+            args.push("-cq".into());
+            args.push(opts.global_quality.clone());
+            args.push("-b:v".into());
+            args.push("0".into());
+        }
+        "hevc_qsv" => {
+            args.push("-preset".into());
+            args.push("medium".into());
+            args.push("-global_quality".into());
+            args.push(opts.global_quality.clone());
+        }
+        _ => {
+            // libx265 (CPU)
+            args.push("-preset".into());
+            args.push("medium".into());
+            args.push("-crf".into());
+            args.push(opts.global_quality.clone());
+        }
+    }
+
+    if !opts.selected_audio_indices.is_empty() {
+        args.push("-c:a".into());
+        args.push("copy".into());
+    }
+
+    if !opts.selected_subtitle_indices.is_empty() {
+        args.push("-c:s".into());
+        args.push(sub_codec.into());
+    }
+
+    // -progress debe ir antes del fichero de salida para aplicarse a él
+    args.push("-progress".into());
+    args.push("-".into());
+    args.push("-nostats".into());
+
+    args.push(opts.output_path.clone());
+    args
+}
+
+fn parse_hms_at(s: &str, start: usize) -> Option<f64> {
+    let rest = s.get(start..)?.trim_start();
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: f64 = parts[0].parse().ok()?;
+    let m: f64 = parts[1].parse().ok()?;
+    let sec: f64 = parts[2].parse().ok()?;
+    Some(h * 3600.0 + m * 60.0 + sec)
+}
+
+fn parse_float_at(s: &str, start: usize) -> f64 {
+    let Some(rest) = s.get(start..) else {
+        return 0.0;
+    };
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    token.parse().unwrap_or(0.0)
+}
+
+#[tauri::command]
+pub async fn start_encoding(
+    app: AppHandle,
+    state: tauri::State<'_, JobState>,
+    opts: EncodeOptions,
+) -> Result<EncodeResult, String> {
+    let ffmpeg = resolve_bin(&app, "ffmpeg");
+    let wants_subs = !opts.selected_subtitle_indices.is_empty();
+    let base = if opts.hardware_profile.is_empty() {
+        "libx265".to_string()
+    } else {
+        opts.hardware_profile.clone()
+    };
+
+    // Escalera de degradación: codificador pedido + copy de subtítulos →
+    // conversión a ASS (PGS/WebVTT/DVB no se multiplexan en MKV) → libx265 por CPU.
+    let mut attempts: Vec<(String, &str)> = vec![(base.clone(), "copy")];
+    if wants_subs {
+        attempts.push((base.clone(), "ass"));
+    }
+    if base != "libx265" {
+        attempts.push((
+            "libx265".to_string(),
+            if wants_subs { "ass" } else { "copy" },
+        ));
+    }
+
+    let jid = opts.job_id.clone();
+    let mut last_error = String::from("FFmpeg falló".to_string());
+
+    for (i, (codec, subc)) in attempts.clone().into_iter().enumerate() {
+        let args = build_args(&opts, &codec, subc);
+        let mut cmd = tokio::process::Command::new(&ffmpeg);
+        cmd.args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        no_window(&mut cmd);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                return Ok(EncodeResult {
+                    success: false,
+                    compressed_size: None,
+                    error: Some(format!("No se pudo iniciar FFmpeg ({ffmpeg}): {e}")),
+                })
+            }
+        };
+
+        if let Some(pid) = child.id() {
+            state.pids.lock().unwrap().insert(jid.clone(), pid);
+        }
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let duration = Arc::new(Mutex::new(1.0f64));
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+
+        // stderr → eventos de log + duración
+        if let Some(stderr) = stderr {
+            let app2 = app.clone();
+            let jid2 = jid.clone();
+            let dur2 = duration.clone();
+            let tail2 = stderr_tail.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(pos) = line.find("Duration:") {
+                        if let Some(secs) = parse_hms_at(&line, pos + 9) {
+                            *dur2.lock().unwrap() = secs.max(1.0);
+                        }
+                    }
+                    {
+                        let mut tail = tail2.lock().unwrap();
+                        if tail.len() >= 60 {
+                            tail.pop_front();
+                        }
+                        tail.push_back(line.clone());
+                    }
+                    let _ = app2.emit(&format!("encoding-log-{jid2}"), &line);
+                }
+            });
+        }
+
+        // stdout (-progress) → eventos de progreso
+        if let Some(stdout) = stdout {
+            let app2 = app.clone();
+            let jid2 = jid.clone();
+            let dur2 = duration.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut fps = 0.0f64;
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(pos) = line.find("fps=") {
+                        fps = parse_float_at(&line, pos + 4);
+                    }
+                    if let Some(pos) = line.find("out_time=") {
+                        if let Some(secs) = parse_hms_at(&line, pos + 9) {
+                            let dur = *dur2.lock().unwrap();
+                            let percent = ((secs / dur) * 100.0).clamp(0.0, 100.0).round() as u32;
+                            let time_str: String =
+                                line[pos + 9..].chars().take(8).collect();
+                            let _ = app2.emit(
+                                &format!("encoding-progress-{jid2}"),
+                                ProgressPayload {
+                                    percent,
+                                    time_str,
+                                    fps,
+                                },
+                            );
+                        }
+                    }
+                }
+            });
+        }
+
+        let status = child.wait().await;
+        state.pids.lock().unwrap().remove(&jid);
+        let was_cancelled = state.cancelled.lock().unwrap().remove(&jid);
+
+        if let Ok(s) = &status {
+            if s.success() {
+                let size = std::fs::metadata(&opts.output_path).map(|m| m.len()).ok();
+                return Ok(EncodeResult {
+                    success: true,
+                    compressed_size: size,
+                    error: None,
+                });
+            }
+        }
+
+        if was_cancelled {
+            return Ok(EncodeResult {
+                success: false,
+                compressed_size: None,
+                error: Some("Cancelado por el usuario".to_string()),
+            });
+        }
+
+        let code = status.as_ref().ok().and_then(|s| s.code());
+        let tail: String = stderr_tail
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        last_error = format!("FFmpeg falló (código {code:?}):\n{tail}");
+
+        if let Some((next_codec, next_subc)) = attempts.get(i + 1) {
+            let _ = app.emit(
+                &format!("encoding-log-{jid}"),
+                format!("⚠️ FFmpeg falló con {codec} (subtítulos: {subc}). Reintentando con {next_codec} (subtítulos: {next_subc})..."),
+            );
+        }
+    }
+
+    Ok(EncodeResult {
+        success: false,
+        compressed_size: None,
+        error: Some(last_error),
+    })
+}
+
+#[tauri::command]
+pub async fn cancel_encoding(state: tauri::State<'_, JobState>, job_id: String) -> Result<bool, String> {
+    let pid = state.pids.lock().unwrap().get(&job_id).copied();
+    let Some(pid) = pid else {
+        return Ok(false);
+    };
+    state.cancelled.lock().unwrap().insert(job_id);
+
+    #[cfg(windows)]
+    {
+        let mut cmd = tokio::process::Command::new("taskkill");
+        cmd.args(["/F", "/PID", &pid.to_string()]);
+        no_window(&mut cmd);
+        let _ = cmd.output().await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tokio::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .output()
+            .await;
+    }
+    Ok(true)
+}
