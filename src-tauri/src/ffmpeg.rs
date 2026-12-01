@@ -172,6 +172,29 @@ pub struct JobState {
     cancelled: Mutex<HashSet<String>>,
 }
 
+/// Comparación de rutas de fichero tolerante a separadores y (en Windows)
+/// a mayúsculas: FFmpeg no escribe en el propio origen y aborta si destino
+/// y origen son el mismo archivo, así que lo detectamos antes de lanzarlo.
+fn same_path(a: &str, b: &str) -> bool {
+    let norm = |p: &str| -> String {
+        let cleaned = p.replace('\\', "/");
+        let path = std::path::Path::new(&cleaned);
+        let (parent, name) = match (path.parent(), path.file_name()) {
+            (Some(par), Some(nm)) => (
+                std::fs::canonicalize(par)
+                    .map(|c| c.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| par.to_string_lossy().to_string()),
+                nm.to_string_lossy().to_string(),
+            ),
+            _ => (String::new(), cleaned.clone()),
+        };
+        let joined = format!("{parent}/{name}").to_lowercase();
+        // canonicos ya en minúsculas → solo normaliza dobles barras residuales
+        joined.replace("//", "/")
+    };
+    norm(a) == norm(b)
+}
+
 fn build_args(opts: &EncodeOptions, video_codec: &str, sub_codec: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["-y".into(), "-i".into(), opts.input_path.clone()];
 
@@ -309,6 +332,18 @@ pub async fn start_encoding(
 
     let jid = opts.job_id.clone();
     let mut last_error = String::from("FFmpeg falló".to_string());
+
+    if same_path(&opts.input_path, &opts.output_path) {
+        return Ok(EncodeResult {
+            success: false,
+            compressed_size: None,
+            error: Some(
+                "El destino es el mismo fichero de origen (FFmpeg no edita en sitio). \
+                 Renombre el archivo en la tarjeta o elija una carpeta de salida distinta."
+                    .to_string(),
+            ),
+        });
+    }
 
     for (i, (codec, subc)) in attempts.clone().into_iter().enumerate() {
         let args = build_args(&opts, &codec, subc);
