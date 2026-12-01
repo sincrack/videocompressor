@@ -156,6 +156,8 @@ pub struct EncodeResult {
     pub success: bool,
     pub compressed_size: Option<u64>,
     pub error: Option<String>,
+    /// Ruta real de salida (puede diferir de la pedida si existía ya → « (2)»).
+    pub output_path: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -164,6 +166,42 @@ struct ProgressPayload {
     percent: u32,
     time_str: String,
     fps: f64,
+    eta_str: String,
+}
+
+/// Si el destino ya existe, busca «stem (2).ext», «stem (3).ext»…
+fn unique_output(path: &str) -> String {
+    if std::fs::metadata(path).is_err() {
+        return path.to_string();
+    }
+    let p = std::path::Path::new(path);
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "output".to_string());
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let parent = p.parent().map(|x| x.to_path_buf()).unwrap_or_default();
+    for n in 2..=99 {
+        let cand = parent.join(format!("{stem} ({n}){ext}"));
+        if std::fs::metadata(&cand).is_err() {
+            return cand.to_string_lossy().to_string();
+        }
+    }
+    path.to_string()
+}
+
+/// Segundos → "M:SS" (o "H:MM:SS" si pasa de la hora).
+fn format_hms(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    let (h, m, ss) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{ss:02}")
+    } else {
+        format!("{m}:{ss:02}")
+    }
 }
 
 #[derive(Default)]
@@ -195,7 +233,7 @@ fn same_path(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-fn build_args(opts: &EncodeOptions, video_codec: &str, sub_codec: &str) -> Vec<String> {
+fn build_args(opts: &EncodeOptions, video_codec: &str, sub_codec: &str, output_path: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["-y".into(), "-i".into(), opts.input_path.clone()];
 
     args.push("-map".into());
@@ -272,7 +310,7 @@ fn build_args(opts: &EncodeOptions, video_codec: &str, sub_codec: &str) -> Vec<S
     args.push("pipe:2".into());
     args.push("-nostats".into());
 
-    args.push(opts.output_path.clone());
+    args.push(output_path.to_string());
     args
 }
 
@@ -296,6 +334,7 @@ fn parse_float_at(s: &str, start: usize) -> f64 {
     let Some(rest) = s.get(start..) else {
         return 0.0;
     };
+    let rest = rest.trim_start();
     let token: String = rest
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -342,11 +381,17 @@ pub async fn start_encoding(
                  Renombre el archivo en la tarjeta o elija una carpeta de salida distinta."
                     .to_string(),
             ),
+            output_path: String::new(),
         });
     }
 
+    // Un destino ya existente no se machaca: se busca «nombre (2).mkv».
+    // Se calcula una sola vez: los reintentos de la escalera sí pisan su
+    // propio parcial, para eso va -y.
+    let final_output = unique_output(&opts.output_path);
+
     for (i, (codec, subc)) in attempts.clone().into_iter().enumerate() {
-        let args = build_args(&opts, &codec, subc);
+        let args = build_args(&opts, &codec, subc, &final_output);
         let mut cmd = tokio::process::Command::new(&ffmpeg);
         cmd.args(&args)
             .stdout(std::process::Stdio::null())
@@ -360,6 +405,7 @@ pub async fn start_encoding(
                     success: false,
                     compressed_size: None,
                     error: Some(format!("No se pudo iniciar FFmpeg ({ffmpeg}): {e}")),
+                    output_path: String::new(),
                 })
             }
         };
@@ -385,6 +431,7 @@ pub async fn start_encoding(
             let tail2 = stderr_tail.clone();
             tauri::async_runtime::spawn(async move {
                 let mut fps = 0.0f64;
+                let mut speed = 0.0f64;
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(pos) = line.find("Duration:") {
@@ -395,17 +442,26 @@ pub async fn start_encoding(
                     if let Some(pos) = line.find("fps=") {
                         fps = parse_float_at(&line, pos + 4);
                     }
+                    if let Some(pos) = line.find("speed=") {
+                        speed = parse_float_at(&line, pos + 6);
+                    }
                     if let Some(pos) = line.find("out_time=") {
                         if let Some(secs) = parse_hms_at(&line, pos + 9) {
                             let dur = *dur2.lock().unwrap();
                             let percent = ((secs / dur) * 100.0).clamp(0.0, 100.0).round() as u32;
                             let time_str: String = line[pos + 9..].chars().take(8).collect();
+                            let eta_str = if speed > 0.01 && dur > secs {
+                                format_hms((dur - secs) / speed)
+                            } else {
+                                String::new()
+                            };
                             let _ = app2.emit(
                                 &format!("encoding-progress-{jid2}"),
                                 ProgressPayload {
                                     percent,
                                     time_str,
                                     fps,
+                                    eta_str,
                                 },
                             );
                         }
@@ -433,11 +489,12 @@ pub async fn start_encoding(
 
         if let Ok(s) = &status {
             if s.success() {
-                let size = std::fs::metadata(&opts.output_path).map(|m| m.len()).ok();
+                let size = std::fs::metadata(&final_output).map(|m| m.len()).ok();
                 return Ok(EncodeResult {
                     success: true,
                     compressed_size: size,
                     error: None,
+                    output_path: final_output.clone(),
                 });
             }
         }
@@ -447,6 +504,7 @@ pub async fn start_encoding(
                 success: false,
                 compressed_size: None,
                 error: Some("Cancelado por el usuario".to_string()),
+                output_path: String::new(),
             });
         }
 
@@ -472,6 +530,7 @@ pub async fn start_encoding(
         success: false,
         compressed_size: None,
         error: Some(last_error),
+        output_path: String::new(),
     })
 }
 

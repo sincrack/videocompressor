@@ -487,11 +487,11 @@ function App() {
     let outputPath = outDir ? `${outDir}${pathSeparator}${job.outputName}` : job.filePath.replace(/[^\\/]+$/, job.outputName);
     if (!outputPath.endsWith('.mkv')) outputPath += '.mkv';
 
-    const unlistenProgress = await listen<{ percent: number, timeStr: string, fps: number }>(
+    const unlistenProgress = await listen<{ percent: number, timeStr: string, fps: number, etaStr: string }>(
       `encoding-progress-${job.id}`,
       (e) => {
         const data = e.payload;
-        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, progress: data.percent, timeRemaining: data.timeStr, fps: data.fps } : j));
+        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, progress: data.percent, timeRemaining: data.timeStr, fps: data.fps, eta: data.etaStr } : j));
       }
     );
 
@@ -505,7 +505,7 @@ function App() {
       }));
     });
 
-    const result = await invoke<{ success: boolean, compressedSize?: number, error?: string }>('start_encoding', {
+    const result = await invoke<{ success: boolean, compressedSize?: number, error?: string, outputPath?: string }>('start_encoding', {
       opts: {
         jobId: job.id,
         totalDuration: job.mediaInfo?.duration ?? 0,
@@ -526,7 +526,9 @@ function App() {
         queueProcessedCountRef.current++;
       }
       const compSize = result.compressedSize || 0;
-      setJobs(prev => prev.map(j => j.id === job.id ? { ...j, status: 'completed', progress: 100, compressedSize: compSize } : j));
+      // Si el destino existía, Rust lo renombró a « (2)»: reflejar el nombre real.
+      const realName = result.outputPath ? (result.outputPath.replace(/\\/g, '/').split('/').pop() || job.outputName) : job.outputName;
+      setJobs(prev => prev.map(j => j.id === job.id ? { ...j, status: 'completed', progress: 100, compressedSize: compSize, outputName: realName } : j));
       
       const origSize = job.originalSize || 0;
       if (origSize > compSize) {
@@ -1012,7 +1014,7 @@ function App() {
                       <div className="progress-bar">
                         <div className="progress-fill" style={{ width: `${job.progress}%` }}></div>
                       </div>
-                      <span className="progress-text">{job.progress}% - {job.timeRemaining} {job.fps ? `(${job.fps} fps)` : ''}</span>
+                      <span className="progress-text">{job.progress}% - {job.timeRemaining}{job.eta ? ` · quedan ${job.eta}` : ''} {job.fps ? `(${job.fps} fps)` : ''}</span>
                     </div>
                   )}
                 </div>

@@ -29,6 +29,7 @@ export interface Job {
   status: JobStatus;
   progress: number;
   timeRemaining?: string;
+  eta?: string;
   fps?: number;
   error?: string;
   selectedAudio: number[];
