@@ -1,3 +1,10 @@
+# 🏗️ Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Binarios de FFmpeg descargados con `npm run fetch:ffmpeg`
+src-tauri/binaries/
+
 # Logs
 logs
 *.log
