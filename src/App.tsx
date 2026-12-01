@@ -1,7 +1,22 @@
-import React, { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks } from 'lucide-react'
-import { Job, TrackInfo } from './types'
+import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { open } from '@tauri-apps/plugin-dialog'
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
+import { Job, MediaInfo, TrackInfo } from './types'
 import logo from './assets/sincrack_logo.png'
+
+async function notify(title: string, body: string) {
+  try {
+    let granted = await isPermissionGranted()
+    if (!granted) granted = (await requestPermission()) === 'granted'
+    if (granted) sendNotification({ title, body })
+  } catch (err) {
+    console.error('Notification error:', err)
+  }
+}
 
 const COMMON_LANGS = [
   { code: 'spa', label: 'Español (spa)' },
@@ -93,9 +108,9 @@ function App() {
     if (countdown === null) return;
     if (countdown === 0) {
       if (countdownType === 'shutdown') {
-        window.ipcRenderer.invoke('shutdown-system');
+        invoke('shutdown_system');
       } else if (countdownType === 'sleep') {
-        window.ipcRenderer.invoke('suspend-system');
+        invoke('suspend_system');
       }
       setCountdown(null);
       setCountdownType(null);
@@ -111,7 +126,7 @@ function App() {
   
   useEffect(() => {
     if (!profile) {
-      window.ipcRenderer.invoke('detect-gpu').then(gpuProfile => {
+      invoke<string>('detect_gpu').then(gpuProfile => {
         setProfile(gpuProfile);
         localStorage.setItem('hwProfile', gpuProfile);
       });
@@ -152,13 +167,9 @@ function App() {
 
       if (queueProcessedCountRef.current > 0) {
         if (queueHasErrorsRef.current) {
-          new Notification("SinCracK Video Compressor", {
-            body: "La cola de compresión ha finalizado con algunos errores."
-          });
+          notify("SinCracK Video Compressor", "La cola de compresión ha finalizado con algunos errores.");
         } else {
-          new Notification("SinCracK Video Compressor", {
-            body: "¡Todos los vídeos se han comprimido correctamente!"
-          });
+          notify("SinCracK Video Compressor", "¡Todos los vídeos se han comprimido correctamente!");
         }
 
         if (autoShutdown) {
@@ -175,8 +186,8 @@ function App() {
   }, [isQueueActive, jobs]);
 
   const handleSelectOutDir = async () => {
-    const dir = await window.ipcRenderer.invoke('select-directory');
-    if (dir) setOutDir(dir);
+    const dir = await open({ directory: true, title: 'Elige el directorio de salida' });
+    if (typeof dir === 'string') setOutDir(dir);
   };
 
   const processSelectedFiles = async (files: string[]) => {
@@ -201,7 +212,7 @@ function App() {
 
     for (const job of newJobs) {
       try {
-        const info = await window.ipcRenderer.invoke('get-media-info', job.filePath);
+        const info = await invoke<MediaInfo>('get_media_info', { path: job.filePath });
         
         const isMatch = (t: TrackInfo) => {
           if (prefLangs.length === 0) return true;
@@ -255,32 +266,56 @@ function App() {
           return j;
         }));
       } catch (err: any) {
-        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, status: 'error', error: err.message } : j));
+        const msg = typeof err === 'string' ? err : err?.message ?? String(err)
+        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, status: 'error', error: msg } : j));
       }
     }
   };
 
   const handleAddFiles = async () => {
-    const files = await window.ipcRenderer.invoke('select-files');
-    await processSelectedFiles(files);
+    const files = await open({
+      multiple: true,
+      title: 'Añade tus vídeos',
+      filters: [{ name: 'Videos', extensions: ['mkv', 'mp4', 'avi', 'mov'] }]
+    });
+    if (!files) return;
+    await processSelectedFiles(Array.isArray(files) ? files : [files]);
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    const paths = Array.from(e.dataTransfer.files).map((f: any) => f.path).filter(p => p);
-    if (paths.length === 0) return;
+  // En Tauri el arrastre nativo no expone rutas en el evento HTML5: se escuchan
+  // los eventos del webview y las carpetas se expanden por Rust (scan_paths).
+  const processSelectedFilesRef = useRef(processSelectedFiles);
+  processSelectedFilesRef.current = processSelectedFiles;
+
+  const processDroppedPaths = async (paths: string[]) => {
     try {
-      const videoFiles = await window.ipcRenderer.invoke('scan-paths', paths);
-      await processSelectedFiles(videoFiles);
+      const videoFiles = await invoke<string[]>('scan_paths', { paths });
+      if (videoFiles.length === 0) return;
+      await processSelectedFilesRef.current(videoFiles);
     } catch (err) {
       console.error('Error scanning dropped paths:', err);
     }
   };
 
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-  };
+  useEffect(() => {
+    let unlisten: UnlistenFn | null = null;
+    let disposed = false;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === 'drop' && event.payload.paths.length > 0) {
+          processDroppedPaths(event.payload.paths);
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const removeJob = (jobId: string) => {
     setJobs(prev => prev.filter(j => j.id !== jobId));
@@ -416,35 +451,38 @@ function App() {
     let outputPath = outDir ? `${outDir}${pathSeparator}${job.outputName}` : job.filePath.replace(/[^\\/]+$/, job.outputName);
     if (!outputPath.endsWith('.mkv')) outputPath += '.mkv';
 
-    const progressListener = (_event: any, data: { percent: number, timeStr: string, fps: number }) => {
-      setJobs(prev => prev.map(j => j.id === job.id ? { ...j, progress: data.percent, timeRemaining: data.timeStr, fps: data.fps } : j));
-    };
+    const unlistenProgress = await listen<{ percent: number, timeStr: string, fps: number }>(
+      `encoding-progress-${job.id}`,
+      (e) => {
+        const data = e.payload;
+        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, progress: data.percent, timeRemaining: data.timeStr, fps: data.fps } : j));
+      }
+    );
 
-    const logListener = (_event: any, logMsg: string) => {
+    const unlistenLog = await listen<string>(`encoding-log-${job.id}`, (e) => {
       setJobs(prev => prev.map(j => {
         if (j.id === job.id) {
           const currentLogs = j.logs || [];
-          return { ...j, logs: [...currentLogs, logMsg].slice(-300) };
+          return { ...j, logs: [...currentLogs, e.payload + '\n'].slice(-300) };
         }
         return j;
       }));
-    };
-
-    window.ipcRenderer.on(`encoding-progress-${job.id}`, progressListener);
-    window.ipcRenderer.on(`encoding-log-${job.id}`, logListener);
-
-    const result = await window.ipcRenderer.invoke('start-encoding', {
-      jobId: job.id,
-      inputPath: job.filePath,
-      outputPath: outputPath,
-      hardwareProfile: profile,
-      globalQuality: quality,
-      selectedAudioIndices: job.selectedAudio,
-      selectedSubtitleIndices: job.selectedSubtitles
     });
 
-    window.ipcRenderer.off(`encoding-progress-${job.id}`, progressListener);
-    window.ipcRenderer.off(`encoding-log-${job.id}`, logListener);
+    const result = await invoke<{ success: boolean, compressedSize?: number, error?: string }>('start_encoding', {
+      opts: {
+        jobId: job.id,
+        inputPath: job.filePath,
+        outputPath: outputPath,
+        hardwareProfile: profile,
+        globalQuality: quality,
+        selectedAudioIndices: job.selectedAudio,
+        selectedSubtitleIndices: job.selectedSubtitles
+      }
+    });
+
+    unlistenProgress();
+    unlistenLog();
 
     if (result.success) {
       if (isQueueActiveRef.current) {
@@ -461,15 +499,13 @@ function App() {
 
       if (moveToTrash) {
         try {
-          await window.ipcRenderer.invoke('trash-file', job.filePath);
+          await invoke('trash_file', { path: job.filePath });
         } catch (err) {
           console.error('Error trashing original file:', err);
         }
       }
 
-      new Notification("Compresión Exitosa", {
-        body: `Se ha completado: ${job.outputName}`
-      });
+      notify("Compresión Exitosa", `Se ha completado: ${job.outputName}`);
       return true;
     } else {
       if (isQueueActiveRef.current) {
@@ -477,15 +513,13 @@ function App() {
         queueHasErrorsRef.current = true;
       }
       setJobs(prev => prev.map(j => j.id === job.id ? { ...j, status: 'error', error: result.error } : j));
-      new Notification("Error de Compresión", {
-        body: `Fallo en: ${job.outputName}`
-      });
+      notify("Error de Compresión", `Fallo en: ${job.outputName}`);
       return false;
     }
   };
 
   const cancelJob = async (jobId: string) => {
-    await window.ipcRenderer.invoke('cancel-encoding', jobId);
+    await invoke('cancel_encoding', { jobId });
   };
 
   // Reanuda la cola si estaba parada; cancela la cuenta atras de apagado si vuelve a haber trabajo
@@ -543,7 +577,7 @@ function App() {
   }, 0);
 
   return (
-    <div className="app-container" onDrop={handleDrop} onDragOver={handleDragOver}>
+    <div className="app-container">
       
       {/* MODAL DE AJUSTES AVANZADOS */}
       {showSettings && (
