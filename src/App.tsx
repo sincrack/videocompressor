@@ -29,6 +29,25 @@ const COMMON_LANGS = [
   { code: 'ita', label: 'Italiano (ita)' },
 ];
 
+// Aliases de código de idioma: muchos rips etiquetan con ISO 639-1 de dos
+// letras ("es", "en") donde los ajustes usan ISO 639-2/T ("spa", "eng").
+const LANG_ALIASES: Record<string, string> = {
+  es: 'spa', en: 'eng', fr: 'fra', pt: 'por', de: 'deu', it: 'ita',
+  ko: 'kor', ja: 'jpn', zh: 'chi', ru: 'rus', ar: 'ara', ca: 'cat',
+};
+
+// Palabras que delatan variante regional en el título de la pista. En MKV el
+// idioma es siempre "spa"/"es" pelado; lo único que distingue latino de
+// castellano suele ser el NAME: del track.
+const LATIN_MARKERS = ['latino', 'latam', 'latin', 'es-lat', 'spa-lat'];
+
+// Normaliza un código de idioma de pista ("ES", "es-419", "spa") a ISO 639-2/T
+const normalizeLang = (raw?: string): string => {
+  if (!raw) return '';
+  const base = raw.toLowerCase().trim().split('-')[0];
+  return LANG_ALIASES[base] || base;
+};
+
 const sanitizeName = (name: string) => {
   if (!name) return '';
   return name.replace(/[\\/:*?"<>|]/g, '');
@@ -216,19 +235,36 @@ function App() {
         
         const isMatch = (t: TrackInfo) => {
           if (prefLangs.length === 0) return true;
-          const lang = (t.language || '').toLowerCase();
+          const lang = normalizeLang(t.language);
           const title = (t.title || '').toLowerCase();
-          return prefLangs.some(pref => lang.includes(pref) || title.includes(pref));
+          return prefLangs.some(pref => lang === pref || title.includes(pref));
         };
 
-        const selectedAudio = info.tracks.filter((t: TrackInfo) => 
-          t.type === 'audio' && (
-            isMatch(t) || 
-            !t.language || 
-            t.language.toLowerCase() === 'und' || 
-            t.language.toLowerCase() === 'undetermined'
-          )
-        ).map((t: TrackInfo) => t.index);
+        const audioTracks = info.tracks.filter((t: TrackInfo) => t.type === 'audio');
+        const langCount: Record<string, number> = {};
+        for (const t of audioTracks) {
+          const l = normalizeLang(t.language);
+          langCount[l] = (langCount[l] || 0) + 1;
+        };
+
+        const selectedAudio = audioTracks.filter((t: TrackInfo) => {
+          const und = !t.language || t.language.toLowerCase() === 'und' || t.language.toLowerCase() === 'undetermined';
+          if (!isMatch(t) && !und) return false;
+          // Desempate de duplicados del mismo idioma: al no haber subregión en
+          // MKV, si la pista no marca variante latina y hay otra del mismo
+          // idioma, asumimos la convención de este ripper (castellano = última).
+          if (und) return true;
+          const lang = normalizeLang(t.language);
+          const title = (t.title || '').toLowerCase();
+          const looksLatin = LATIN_MARKERS.some(m => title.includes(m));
+          if (!looksLatin && langCount[lang] > 1) {
+            const lastIdx = audioTracks
+              .filter(x => normalizeLang(x.language) === lang && !LATIN_MARKERS.some(m => (x.title || '').toLowerCase().includes(m)))
+              .slice(-1)[0];
+            return lastIdx ? t.index === lastIdx.index : true;
+          }
+          return true;
+        }).map((t: TrackInfo) => t.index);
         const selectedSubtitles = info.tracks.filter((t: TrackInfo) => t.type === 'subtitle' && isMatch(t)).map((t: TrackInfo) => t.index);
 
         let newOutputName = job.outputName;
@@ -985,12 +1021,15 @@ function App() {
                   <div className="job-tracks">
                     <div className="track-section">
                       <strong>Audios:</strong>
-                      {job.mediaInfo.tracks.filter(t => t.type === 'audio').map(t => (
+                      {job.mediaInfo.tracks.filter(t => t.type === 'audio').map(t => {
+                        const dupCount = job.mediaInfo!.tracks.filter(x => x.type === 'audio' && normalizeLang(x.language) === normalizeLang(t.language)).length;
+                        return (
                         <label key={t.index} className="track-label">
                           <input type="checkbox" checked={job.selectedAudio.includes(t.index)} onChange={() => toggleTrack(job.id, 'audio', t.index)} />
-                          Pista {t.index}: {t.language || 'Desconocido'} ({t.codec}) {t.title ? `- ${t.title}` : ''}
+                          Pista {t.index}: {t.language || 'Desconocido'} ({t.codec}) {t.title ? `- ${t.title}` : ''}{dupCount > 1 && <span style={{ color: '#f59e0b', fontWeight: 'bold' }}> ×{dupCount}</span>}
                         </label>
-                      ))}
+                        );
+                      })}
                     </div>
                     <div className="track-section">
                       <strong>Subtítulos:</strong>
