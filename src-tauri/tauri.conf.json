@@ -25,20 +25,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": {
-      "windows": [
-        "nsis",
-        "msi"
-      ],
-      "linux": [
-        "deb",
-        "appimage"
-      ],
-      "macos": [
-        "app",
-        "dmg"
-      ]
-    },
+    "targets": "all",
     "category": "Video",
     "resources": {
       "binaries/windows/*": "bin/windows",
