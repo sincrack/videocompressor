@@ -237,9 +237,10 @@ function App() {
       if (!upd) { setInstalling(false); await openUrl(url); setLatestRelease(null); return; }
       await upd.downloadAndInstall();
       await relaunch();
-    } catch {
-      setInstalling(false);
-      openUrl(url).catch(() => {});
+    } catch (e: any) {
+    setInstalling(false);
+    alert(`El actualizador no pudo completar la instalación (${String(e?.message ?? e)}). Abro la página de la Release para descargar a mano.`);
+    openUrl(url).catch(() => {});
     }
   };
 
@@ -601,7 +602,9 @@ function App() {
     let renamed = 0;
     const conflicts: string[] = [];
     for (const job of enqueueableJobs) {
-      const raw = tmdbPreviewMap[job.id]?.trim();
+      // Se renombra lo que se ve en la casilla: lo propuesto por TMDB, lo
+      // escrito a mano, o el nombre que la app muestra por defecto.
+      const raw = (tmdbPreviewMap[job.id] ?? job.outputName).trim();
       if (!raw) continue;
       const newName = /\.[^.]+$/.test(raw) ? raw : raw + '.mkv';
       if (newName.toLowerCase() === job.fileName.toLowerCase()) continue;
@@ -950,7 +953,7 @@ function App() {
               <button className="btn-secondary" onClick={applyTmdbPreview} disabled={enqueueableJobs.length === 0 || (!tmdbSelectedId && Object.keys(tmdbPreviewMap).length === 0)} title="Solo cambia el nombre que tendrá el resultado al comprimir; el fichero original no se toca">
                 Solo nombre de salida
               </button>
-              <button className="btn-primary" onClick={applyTmdbPreviewAndRenameOnDisk} disabled={enqueueableJobs.length === 0 || (!tmdbSelectedId && Object.keys(tmdbPreviewMap).length === 0)} title="Renombra los ficheros en su carpeta, sin comprimir, y fija el nombre de salida">
+              <button className="btn-primary" onClick={applyTmdbPreviewAndRenameOnDisk} disabled={enqueueableJobs.length === 0} title="Renombra los ficheros en su carpeta, sin comprimir, y fija el nombre de salida">
                 <FileText size={16} /> Aplicar y renombrar en disco
               </button>
             </div>

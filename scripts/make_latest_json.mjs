@@ -17,9 +17,14 @@ const sigPath = join(nsisDir, `${exe}.sig`)
 // Sin firma (build sin TAURI_SIGNING_PRIVATE_KEY) seguimos emitiendo latest.json
 // con signature vacía: la Release no se rompe y la app cae al enlace web.
 const signature = existsSync(sigPath) ? readFileSync(sigPath, 'utf8').trim() : ''
-if (!signature) console.warn(`make_latest_json: falta ${exe}.sig — el auto-update no estarara disponible en esta release`)
+if (!signature) {
+  console.error('make_latest_json: sin firma .sig — falta createUpdaterArtifacts o TAURI_SIGNING_PRIVATE_KEY en el build')
+  process.exit(1)
+}
 const tag = process.env.RELEASE_TAG || `v${version}`
 const owner = process.env.GITHUB_REPOSITORY || 'sincrack/videocompressor'
+// GitHub convierte los espacios del nombre de asset en puntos al subirlo.
+const assetName = exe.replace(/\s+/g, '.')
 
 const latest = {
   version,
@@ -27,7 +32,7 @@ const latest = {
   pub_date: new Date().toISOString(),
   platforms: {
     'windows-x86_64': {
-      url: `https://github.com/${owner}/releases/download/${tag}/${exe}`,
+      url: `https://github.com/${owner}/releases/download/${tag}/${assetName}`,
       signature,
     },
   },
