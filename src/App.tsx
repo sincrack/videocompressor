@@ -3,6 +3,9 @@ import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2,
 import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
 import { openUrl } from '@tauri-apps/plugin-opener'
+import { check as checkUpdater } from '@tauri-apps/plugin-updater'
+import { relaunch } from '@tauri-apps/plugin-process'
+import { confirm as dialogConfirm } from '@tauri-apps/plugin-dialog'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -217,6 +220,28 @@ function App() {
     finally { setCheckingUpdate(false); }
   };
   useEffect(() => { runUpdateCheck(); }, []);
+
+  // Instala la actualización in situ (plugin updater) y reinicia; si algo falla,
+  // abre la página de la Release para descargar a mano.
+  const [installing, setInstalling] = useState(false);
+  const installUpdate = async (tag: string, url: string) => {
+    const ok = await dialogConfirm(
+      `Descargar e instalar ${tag}. La aplicación se reiniciará al terminar (una cola en marcha se interrumpiría). ¿Continuar?`,
+      { title: 'Actualizar', kind: 'info' }
+    );
+    if (!ok) return;
+    localStorage.setItem('updateDismissed', tag);
+    setInstalling(true);
+    try {
+      const upd = await checkUpdater();
+      if (!upd) { setInstalling(false); await openUrl(url); setLatestRelease(null); return; }
+      await upd.downloadAndInstall();
+      await relaunch();
+    } catch {
+      setInstalling(false);
+      openUrl(url).catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (viewingLogsJobId) {
@@ -875,8 +900,7 @@ function App() {
                 <h3 style={{ marginBottom: '0.25rem', fontSize: '1rem', color: 'var(--text-muted)' }}>Previsualización (Solo Archivos Pendientes)</h3>
                 <p style={{ marginBottom: '1rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>Puedes arrastrar más ficheros o carpetas con la ventana abierta: se añaden aquí con nombre propuesto.</p>
                 {tmdbIsLoading && tmdbSelectedId && <Loader2 className="spin" />}
-                {!tmdbIsLoading && tmdbSelectedId && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                     {enqueueableJobs.length === 0 && <p style={{color: 'var(--text-muted)'}}>No hay archivos pendientes que renombrar.</p>}
                     {enqueueableJobs.map(job => (
                       <div key={job.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '1rem', alignItems: 'center', background: 'rgba(0,0,0,0.2)', padding: '0.5rem', borderRadius: '4px' }}>
@@ -884,21 +908,20 @@ function App() {
                         <span style={{ color: 'var(--accent)' }}>➡️</span>
                         <input
                           type="text"
-                          value={tmdbPreviewMap[job.id] || ''}
-                          placeholder="Sin coincidencia: escribe un nombre"
+                          value={tmdbPreviewMap[job.id] ?? job.outputName}
+                          placeholder="Escribe un nombre"
                           onChange={e => setTmdbPreviewMap(prev => ({ ...prev, [job.id]: e.target.value }))}
                           style={{ fontSize: '0.85rem', wordBreak: 'break-all', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border)', color: 'white', padding: '0.25rem 0.5rem', borderRadius: '4px' }}
                         />
                       </div>
                     ))}
                   </div>
-                )}
               </div>
             </div>
 
             <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
               <button className="btn-secondary" onClick={() => setShowTmdbModal(false)}>Cancelar</button>
-              <button className="btn-primary" onClick={applyTmdbPreview} disabled={!tmdbSelectedId || enqueueableJobs.length === 0}>
+              <button className="btn-primary" onClick={applyTmdbPreview} disabled={enqueueableJobs.length === 0 || (!tmdbSelectedId && Object.keys(tmdbPreviewMap).length === 0)}>
                 <CheckCircle2 size={16} /> Aplicar Nombres
               </button>
             </div>
@@ -1018,14 +1041,11 @@ function App() {
               <button
                 className="btn-secondary"
                 style={{ fontSize: '0.75rem', padding: '0.3rem 0.7rem', borderColor: '#f59e0b', color: '#fbbf24' }}
-                title={`Tiene la ${appVersion}. Abrir la release ${latestRelease.tag} en el navegador`}
-                onClick={() => {
-                  localStorage.setItem('updateDismissed', latestRelease.tag);
-                  setLatestRelease(null);
-                  openUrl(latestRelease.url).catch(() => {});
-                }}
+                title={`Tiene la ${appVersion}. ${latestRelease.tag}: descargar e instalar (o abrir la Release en el navegador)`}
+                disabled={installing}
+                onClick={() => installUpdate(latestRelease.tag, latestRelease.url)}
               >
-                <Film size={14} /> {latestRelease.tag} disponible
+                {installing ? <><Loader2 size={14} className="spin" /> Instalando…</> : <><Film size={14} /> {latestRelease.tag} disponible</>}
               </button>
             )}
           </div>

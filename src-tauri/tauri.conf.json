@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SinCracK Video Compressor",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "identifier": "com.sincrack.videocompressor",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,7 +25,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "category": "Video",
     "resources": {
       "binaries/windows/*": "bin/windows",
@@ -39,5 +42,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBRDJDQTdGRTUzMUVGRkEKUldUNjd6SGxmOHJTQ3Q2dkdlbXFDcFNzeW5rajlWQ3RVanUzQ3hHaS9DVlB2d0FVRFl6NkxnbnMK",
+      "endpoints": [
+        "https://github.com/sincrack/videocompressor/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
