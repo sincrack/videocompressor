@@ -450,9 +450,8 @@ function App() {
     setTmdbIsLoading(false);
   };
 
-  const selectTmdbResult = async (result: any) => {
-    setTmdbSelectedId(result.id);
-    setTmdbIsLoading(true);
+  // Genera los nombres propuestos para los trabajos dados a partir de un resultado TMDB.
+  const computePreviews = async (result: any, targetJobs: Job[]): Promise<Record<string, string>> => {
     const previews: Record<string, string> = {};
 
     if (tmdbType === 'movie') {
@@ -460,7 +459,7 @@ function App() {
       const cleanTitle = sanitizeName(result.title || result.name);
       const yearStr = year ? ` (${year})` : '';
       
-      for (const job of jobs.filter(j => j.status === 'review' || j.status === 'queued')) {
+      for (const job of targetJobs) {
         previews[job.id] = `${cleanTitle}${yearStr}.mkv`;
       }
     } else {
@@ -515,9 +514,36 @@ function App() {
       }
     }
     
+    return previews;
+  };
+
+  const selectTmdbResult = async (result: any) => {
+    setTmdbSelectedId(result.id);
+    setTmdbIsLoading(true);
+    const previews = await computePreviews(result, jobs.filter(j => j.status === 'review' || j.status === 'queued'));
     setTmdbPreviewMap(previews);
     setTmdbIsLoading(false);
   };
+
+  // Con el renombrador abierto y un resultado ya elegido, los ficheros que
+  // lleguen de arrastre (ventana global) se bautizan también automáticamente.
+  useEffect(() => {
+    if (!showTmdbModal || !tmdbSelectedId || tmdbIsLoading) return;
+    const result = tmdbResults.find(r => r.id === tmdbSelectedId);
+    if (!result) return;
+    const missing = jobs.filter(j => (j.status === 'review' || j.status === 'queued') && tmdbPreviewMap[j.id] === undefined);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    computePreviews(result, missing).then(extra => {
+      if (cancelled) return;
+      setTmdbPreviewMap(prev => {
+        const next = { ...prev };
+        for (const [k, v] of Object.entries(extra)) if (next[k] === undefined) next[k] = v;
+        return next;
+      });
+    });
+    return () => { cancelled = true; };
+  }, [jobs, showTmdbModal, tmdbSelectedId, tmdbIsLoading, tmdbResults, tmdbPreviewMap]);
 
   const applyTmdbPreview = () => {
     setJobs(prev => prev.map(j => {
@@ -846,7 +872,8 @@ function App() {
               </div>
 
               <div style={{ flex: 2, overflowY: 'auto', background: 'var(--bg-secondary)', borderRadius: '6px', padding: '1rem', border: '1px solid var(--border)' }}>
-                <h3 style={{ marginBottom: '1rem', fontSize: '1rem', color: 'var(--text-muted)' }}>Previsualización (Solo Archivos Pendientes)</h3>
+                <h3 style={{ marginBottom: '0.25rem', fontSize: '1rem', color: 'var(--text-muted)' }}>Previsualización (Solo Archivos Pendientes)</h3>
+                <p style={{ marginBottom: '1rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>Puedes arrastrar más ficheros o carpetas con la ventana abierta: se añaden aquí con nombre propuesto.</p>
                 {tmdbIsLoading && tmdbSelectedId && <Loader2 className="spin" />}
                 {!tmdbIsLoading && tmdbSelectedId && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>

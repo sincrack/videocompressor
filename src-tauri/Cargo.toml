@@ -1,6 +1,6 @@
 [package]
 name = "videocompressor"
-version = "1.2.3"
+version = "1.2.4"
 description = "SinCracK Video Compressor"
 edition = "2021"
 
