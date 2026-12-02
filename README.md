@@ -74,11 +74,11 @@ Los instaladores salen en `src-tauri/target/release/bundle/`:
 
 *   **Windows** ✅ (plataforma principal, probada de punta a punta): `nsis/*.exe` (NSIS) y `msi/*.msi`. GitHub Actions publica la Release automáticamente con cada tag `v*`.
 *   **Linux** 🧪 (compila y el código está preparado, pero sin instaladores publicados ni pruebas end-to-end): `.deb`/`.AppImage` si lo construyes tú.
-*   **macOS** ✅ (Apple Silicon, construida y probada): `.app` (~103 MB) y `.dmg` (~43 MB), con el artefacto del updater (`app.tar.gz` + firma) generado. El FFmpeg se obtiene de [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) (BtbN ya no compila para Apple). Nota: el auto-update por `latest.json` apunta al instalador de Windows — en Mac las novedades se instalan a mano desde la Release. Para construir con artefactos de updater firmados exporta `TAURI_SIGNING_PRIVATE_KEY` (sin ella el build termina con un aviso de firma tras generar los bundles).
+*   **macOS** ✅ (Apple Silicon, construida y probada): `.app` (~103 MB) y `.dmg` (~43 MB), con el artefacto del updater (`app.tar.gz` + firma) generado. El FFmpeg se obtiene de [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) (BtbN ya no compila para Apple). Desde v1.2.8 el `.dmg` se publica en la Release por CI y `latest.json` incluye `darwin-aarch64`: **en Mac también hay auto-update**. Para construir con artefactos de updater firmados exporta `TAURI_SIGNING_PRIVATE_KEY` (sin ella el build termina con un aviso de firma tras generar los bundles).
 
-### 🪟 Compilar para Windows sin entorno de desarrollo
+### 🏭 Compilación en la nube (sin entorno de desarrollo)
 
-El workflow de GitHub Actions (**Build Windows installer**) se lanza desde la pestaña *Actions* o, automáticamente, al crear un tag `v*`. Además de los artefactos, **publica una Release** con los instaladores y el manifiesto `latest.json` (contiene la firma minisign del NSIS) que alimenta al actualizador; lo genera `scripts/make_latest_json.mjs`.
+El workflow de GitHub Actions (**Build installers (Windows + macOS)**) se lanza desde la pestaña *Actions* o, automáticamente, al crear un tag `v*`: compila en paralelo en runner de Windows y de macOS y publica una única **Release** con NSIS, MSI, DMG, el `app.tar.gz` del updater de Mac y el manifiesto `latest.json` (firmas minisign de ambas plataformas) que alimenta al actualizador; lo genera `scripts/make_latest_json.mjs`.
 
 > Nota: para que las Release sean actualizables, `tauri.conf.json` lleva `bundle.createUpdaterArtifacts: true` y el build necesita el secret `TAURI_SIGNING_PRIVATE_KEY` (clave minisign cuya pareja pública está embebida en `plugins.updater.pubkey`).
 
