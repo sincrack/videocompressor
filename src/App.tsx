@@ -593,6 +593,32 @@ function App() {
     }
   };
 
+  // «Aplicar y renombrar en disco»: renombrador autónomo — cambia los ficheros
+  // en su carpeta (sin comprimir) y de paso fija el nombre de salida. Solo
+  // renombra los que tienen nombre propuesto en la lista, y no los que ya lo
+  // tienen; los conflictos (destino ocupado) se informan todos de golpe.
+  const applyTmdbPreviewAndRenameOnDisk = async () => {
+    let renamed = 0;
+    const conflicts: string[] = [];
+    for (const job of enqueueableJobs) {
+      const raw = tmdbPreviewMap[job.id]?.trim();
+      if (!raw) continue;
+      const newName = /\.[^.]+$/.test(raw) ? raw : raw + '.mkv';
+      if (newName.toLowerCase() === job.fileName.toLowerCase()) continue;
+      try {
+        const res = await invoke<string>('rename_file', { path: job.filePath, newName });
+        const base = res.replace(/\\/g, '/').split('/').pop() || newName;
+        setJobs(prev => prev.map(j => j.id === job.id ? { ...j, filePath: res, fileName: base, outputName: newName } : j));
+        renamed++;
+      } catch (err) {
+        conflicts.push(`${job.fileName}: ${typeof err === 'string' ? err : (err as any)?.message || String(err)}`);
+      }
+    }
+    setJobs(prev => prev.map(j => (tmdbPreviewMap[j.id] ? { ...j, outputName: tmdbPreviewMap[j.id] } : j)));
+    if (conflicts.length) alert(`Renombrados ${renamed}, con conflictos:\n${conflicts.join('\n')}`);
+    setShowTmdbModal(false);
+  };
+
   const toggleTrack = (jobId: string, trackType: 'audio'|'subtitle', trackIndex: number) => {
     setJobs(prev => prev.map(j => {
       if (j.id === jobId) {
@@ -921,8 +947,11 @@ function App() {
 
             <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
               <button className="btn-secondary" onClick={() => setShowTmdbModal(false)}>Cancelar</button>
-              <button className="btn-primary" onClick={applyTmdbPreview} disabled={enqueueableJobs.length === 0 || (!tmdbSelectedId && Object.keys(tmdbPreviewMap).length === 0)}>
-                <CheckCircle2 size={16} /> Aplicar Nombres
+              <button className="btn-secondary" onClick={applyTmdbPreview} disabled={enqueueableJobs.length === 0 || (!tmdbSelectedId && Object.keys(tmdbPreviewMap).length === 0)} title="Solo cambia el nombre que tendrá el resultado al comprimir; el fichero original no se toca">
+                Solo nombre de salida
+              </button>
+              <button className="btn-primary" onClick={applyTmdbPreviewAndRenameOnDisk} disabled={enqueueableJobs.length === 0 || (!tmdbSelectedId && Object.keys(tmdbPreviewMap).length === 0)} title="Renombra los ficheros en su carpeta, sin comprimir, y fija el nombre de salida">
+                <FileText size={16} /> Aplicar y renombrar en disco
               </button>
             </div>
           </div>
