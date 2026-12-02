@@ -106,6 +106,8 @@ function App() {
   const REPO_LATEST = 'https://api.github.com/repos/sincrack/videocompressor/releases/latest';
   const [appVersion, setAppVersion] = useState('');
   const [latestRelease, setLatestRelease] = useState<{ tag: string; url: string } | null>(null);
+  const [upToDate, setUpToDate] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   
   // Auto-apagado y suspensión (Desactivados por defecto)
   const [autoShutdown, setAutoShutdown] = useState<boolean>(localStorage.getItem('autoShutdown') === 'true');
@@ -179,36 +181,42 @@ function App() {
     }
   }, [profile]);
 
-  // Comprobación de actualización: máximo una consulta al día; si falla, silencio.
-  useEffect(() => {
-    const check = async () => {
-      try {
-        const version = await getVersion();
-        setAppVersion(version);
-        const dismissed = localStorage.getItem('updateDismissed') || '';
-        const today = new Date().toISOString().slice(0, 10);
-        const apply = (tag: string, url: string) => {
-          if (isNewerTag(tag, version) && dismissed !== tag) setLatestRelease({ tag, url });
-        };
-        if (localStorage.getItem('updateCheckDay') === today) {
-          const cached = (localStorage.getItem('updateLatest') || '').split('|');
-          if (cached[0] && cached[1]) apply(cached[0], cached[1]);
-          return;
+  // Comprobación de actualización: automática una vez al día; el botón de ajustes fuerza.
+  const runUpdateCheck = async (force = false) => {
+    setCheckingUpdate(true);
+    try {
+      const version = await getVersion();
+      setAppVersion(version);
+      const dismissed = localStorage.getItem('updateDismissed') || '';
+      const today = new Date().toISOString().slice(0, 10);
+      const apply = (tag: string, url: string) => {
+        if (isNewerTag(tag, version)) {
+          setUpToDate(false);
+          if (force || dismissed !== tag) setLatestRelease({ tag, url });
+        } else {
+          setUpToDate(true);
+          setLatestRelease(null);
         }
-        const res = await fetch(REPO_LATEST, { headers: { 'Accept': 'application/vnd.github+json' } });
-        if (!res.ok) return;
-        const data = await res.json();
-        const tag = typeof data?.tag_name === 'string' ? data.tag_name : '';
-        const url = typeof data?.html_url === 'string' ? data.html_url : '';
-        if (tag && url) {
-          localStorage.setItem('updateCheckDay', today);
-          localStorage.setItem('updateLatest', `${tag}|${url}`);
-          apply(tag, url);
-        }
-      } catch { /* sin conexión o API caprichosa: mañana será */ }
-    };
-    check();
-  }, []);
+      };
+      if (!force && localStorage.getItem('updateCheckDay') === today) {
+        const cached = (localStorage.getItem('updateLatest') || '').split('|');
+        if (cached[0] && cached[1]) apply(cached[0], cached[1]);
+        return;
+      }
+      const res = await fetch(REPO_LATEST, { headers: { 'Accept': 'application/vnd.github+json' } });
+      if (!res.ok) return;
+      const data = await res.json();
+      const tag = typeof data?.tag_name === 'string' ? data.tag_name : '';
+      const url = typeof data?.html_url === 'string' ? data.html_url : '';
+      if (tag && url) {
+        localStorage.setItem('updateCheckDay', today);
+        localStorage.setItem('updateLatest', `${tag}|${url}`);
+        apply(tag, url);
+      }
+    } catch { /* sin conexión o API caprichosa: silencio, nunca molestia */ }
+    finally { setCheckingUpdate(false); }
+  };
+  useEffect(() => { runUpdateCheck(); }, []);
 
   useEffect(() => {
     if (viewingLogsJobId) {
@@ -751,6 +759,19 @@ function App() {
               </div>
             </div>
 
+            <div className="form-group" style={{ marginTop: '1.5rem', borderTop: '1px solid var(--border)', paddingTop: '1rem' }}>
+              <label><Film size={14}/> Versión y actualizaciones</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginTop: '0.5rem' }}>
+                <span style={{ fontSize: '0.9rem' }}>
+                  v{appVersion || '…'}
+                  {upToDate ? ' — al día' : latestRelease ? ` — disponible ${latestRelease.tag}` : ''}
+                </span>
+                <button className="btn-secondary" style={{ fontSize: '0.8rem', padding: '0.3rem 0.7rem' }} disabled={checkingUpdate} onClick={() => runUpdateCheck(true)}>
+                  {checkingUpdate ? 'Comprobando…' : 'Comprobar ahora'}
+                </button>
+              </div>
+            </div>
+
             <button className="btn-primary" style={{ width: '100%', marginTop: '2rem' }} onClick={() => setShowSettings(false)}>
               Guardar y Cerrar
             </button>
@@ -963,6 +984,9 @@ function App() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
             <img src={logo} alt="SinCracK Logo" style={{ height: '48px', objectFit: 'contain' }} />
             <h1>Video Compressor</h1>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', alignSelf: 'flex-end', paddingBottom: '0.3rem' }}>
+              v{appVersion}{upToDate ? ' · al día' : ''}
+            </span>
             {latestRelease && (
               <button
                 className="btn-secondary"
