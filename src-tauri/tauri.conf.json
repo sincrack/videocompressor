@@ -34,7 +34,7 @@
         "deb",
         "appimage"
       ],
-      "macOS": [
+      "macos": [
         "app",
         "dmg"
       ]
