@@ -72,9 +72,9 @@ npm run tauri:build    # para firmar las actualizaciones: exporta TAURI_SIGNING_
 
 Los instaladores salen en `src-tauri/target/release/bundle/`:
 
-*   **Windows**: `nsis/*.exe` (NSIS) y `msi/*.msi`.
-*   **Linux**: `.deb`/`.AppImage` según el entorno.
-*   **macOS**: `.app`/`.dmg`.
+*   **Windows** ✅ (plataforma principal, probada de punta a punta): `nsis/*.exe` (NSIS) y `msi/*.msi`. GitHub Actions publica la Release automáticamente con cada tag `v*`.
+*   **Linux** 🧪 (compila y el código está preparado, pero sin instaladores publicados ni pruebas end-to-end): `.deb`/`.AppImage` si lo construyes tú.
+*   **macOS** 🧪 (sin probar; el script de FFmpeg usa builds BtbN para Apple Silicon, arm64): `.app`/`.dmg` si te animas a construirlo.
 
 ### 🪟 Compilar para Windows sin entorno de desarrollo
 
