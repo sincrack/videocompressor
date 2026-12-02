@@ -25,10 +25,20 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis",
-      "msi"
-    ],
+    "targets": {
+      "windows": [
+        "nsis",
+        "msi"
+      ],
+      "linux": [
+        "deb",
+        "appimage"
+      ],
+      "macOS": [
+        "app",
+        "dmg"
+      ]
+    },
     "category": "Video",
     "resources": {
       "binaries/windows/*": "bin/windows",
