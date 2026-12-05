@@ -1201,24 +1201,23 @@ function App() {
                     </span>
                   )}
                   <div className="job-info">
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1, width: '100%' }}>
                       <span className="job-name" style={{ color: 'var(--text-muted)' }}>Original: {job.fileName}</span>
-                      {(job.status === 'review' || job.status === 'queued') ? (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          <Edit3 size={14} color="var(--accent)" />
-                          <input 
-                            type="text" 
-                            value={job.outputName} 
-                            onChange={e => updateJobOutputName(job.id, e.target.value)}
-                            style={{ background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border)', color: 'white', padding: '0.25rem 0.5rem', borderRadius: '4px', width: '100%', maxWidth: '400px' }} 
-                          />
-                        </div>
-                      ) : (
-                        <span className="job-name">Salida: {job.outputName}</span>
-                      )}
-                    </div>
-                    
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        {(job.status === 'review' || job.status === 'queued') ? (
+                          <>
+                            <Edit3 size={14} color="var(--accent)" style={{ flexShrink: 0 }} />
+                            <input 
+                              type="text" 
+                              value={job.outputName} 
+                              onChange={e => updateJobOutputName(job.id, e.target.value)}
+                              style={{ background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border)', color: 'white', padding: '0.25rem 0.5rem', borderRadius: '4px', flex: '1 1 auto', minWidth: 0, maxWidth: '400px' }} 
+                            />
+                          </>
+                        ) : (
+                          <span className="job-name" style={{ flex: '1 1 auto' }}>Salida: {job.outputName}</span>
+                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto', flexShrink: 0 }}>
                       {job.status === 'completed' && job.originalSize && job.compressedSize && job.originalSize > job.compressedSize && (() => {
                         const savedBytes = job.originalSize - job.compressedSize;
                         const savedPercent = Math.round((savedBytes / job.originalSize) * 100);
@@ -1278,6 +1277,8 @@ function App() {
                         {job.status === 'queued' && <ListChecks size={14} />}
                         {STATUS_LABELS[job.status] || job.status.toUpperCase()}
                       </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
                   {job.status === 'processing' && (
