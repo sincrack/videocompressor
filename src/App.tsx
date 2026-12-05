@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks, FileText } from 'lucide-react'
+import { Settings2, FolderDown, Video, Play, CheckCircle2, AlertCircle, Loader2, Edit3, Key, Languages, Clapperboard, XCircle, X, Search, Film, Tv, Trash2, Terminal, HardDrive, ListChecks, FileText, ChevronUp, ChevronDown, GripVertical } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -452,6 +452,47 @@ function App() {
   const removeJob = (jobId: string) => {
     setJobs(prev => prev.filter(j => j.id !== jobId));
   };
+
+  // Reordenar la cola: la codificación consume jobs.find(status==='queued') en
+  // orden de array, así que reordenar el array reordena la cola real.
+  const isReorderable = (j: Job) => j.status === 'review' || j.status === 'queued' || j.status === 'error';
+
+  const moveJob = (jobId: string, delta: number) => {
+    setJobs(prev => {
+      const i = prev.findIndex(j => j.id === jobId);
+      if (i < 0 || !isReorderable(prev[i])) return prev;
+      let t = i + delta;
+      while (t >= 0 && t < prev.length && !isReorderable(prev[t])) t += delta;
+      if (t < 0 || t >= prev.length || t === i) return prev;
+      const next = [...prev];
+      const [item] = next.splice(i, 1);
+      next.splice(t, 0, item);
+      return next;
+    });
+  };
+
+  const moveJobTo = (jobId: string, targetIndex: number) => {
+    setJobs(prev => {
+      const i = prev.findIndex(j => j.id === jobId);
+      if (i < 0 || i === targetIndex || targetIndex < 0 || targetIndex >= prev.length) return prev;
+      if (!isReorderable(prev[i])) return prev;
+      const next = [...prev];
+      const [item] = next.splice(i, 1);
+      next.splice(targetIndex, 0, item);
+      return next;
+    });
+  };
+
+  const canMoveJob = (jobId: string, delta: number): boolean => {
+    const i = jobs.findIndex(j => j.id === jobId);
+    if (i < 0 || !isReorderable(jobs[i])) return false;
+    let t = i + delta;
+    while (t >= 0 && t < jobs.length && !isReorderable(jobs[t])) t += delta;
+    return t >= 0 && t < jobs.length;
+  };
+
+  const [dragJobId, setDragJobId] = useState<string | null>(null);
+  const [dragArmedId, setDragArmedId] = useState<string | null>(null);
 
   // --- TMDB Modal Logic ---
 
@@ -1138,9 +1179,27 @@ function App() {
             })()}
 
             <div className="job-list">
-            {jobs.map(job => (
-              <div key={job.id} className="job-item">
+            {jobs.map((job, jobIndex) => (
+              <div key={job.id} className="job-item"
+                draggable={dragArmedId === job.id}
+                onDragStart={(e) => { setDragJobId(job.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', job.id); }}
+                onDragOver={(e) => { if (dragJobId && dragJobId !== job.id) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } }}
+                onDragEnter={() => { if (dragJobId && dragJobId !== job.id) moveJobTo(dragJobId, jobIndex); }}
+                onDrop={(e) => { e.preventDefault(); setDragJobId(null); setDragArmedId(null); }}
+                onDragEnd={() => { setDragJobId(null); setDragArmedId(null); }}
+                style={dragJobId === job.id ? { outline: '2px dashed var(--accent)', opacity: 0.55 } : undefined}
+              >
                 <div className="job-header">
+                  {(job.status === 'review' || job.status === 'queued' || job.status === 'error') && jobs.length > 1 && (
+                    <span
+                      onMouseDown={() => setDragArmedId(job.id)}
+                      onMouseUp={() => setDragArmedId(null)}
+                      style={{ cursor: 'grab', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', padding: '0 0.4rem 0 0' }}
+                      title="Arrastra para reordenar la cola"
+                    >
+                      <GripVertical size={16} />
+                    </span>
+                  )}
                   <div className="job-info">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1 }}>
                       <span className="job-name" style={{ color: 'var(--text-muted)' }}>Original: {job.fileName}</span>
@@ -1187,6 +1246,16 @@ function App() {
                         <button className="btn-secondary" style={{ padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '0.25rem' }} onClick={() => renameInPlace(job.id)} title="Renombrar el archivo original en su carpeta, sin comprimir">
                           <FileText size={14} /> Renombrar
                         </button>
+                      )}
+                      {(job.status === 'review' || job.status === 'queued' || job.status === 'error') && jobs.length > 1 && (
+                        <span style={{ display: 'flex', alignItems: 'center' }} title="Mover en la cola">
+                          <button onClick={() => moveJob(job.id, -1)} disabled={!canMoveJob(job.id, -1)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', opacity: canMoveJob(job.id, -1) ? 1 : 0.3 }}>
+                            <ChevronUp size={16} />
+                          </button>
+                          <button onClick={() => moveJob(job.id, 1)} disabled={!canMoveJob(job.id, 1)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', opacity: canMoveJob(job.id, 1) ? 1 : 0.3 }}>
+                            <ChevronDown size={16} />
+                          </button>
+                        </span>
                       )}
                       {(job.status === 'probing' || job.status === 'review' || job.status === 'queued') && (
                         <button onClick={() => removeJob(job.id)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
